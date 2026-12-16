@@ -575,6 +575,7 @@ fn invoker_error_to_port(error: InvokerError) -> PortError {
         InvokerError::ExecuteIndeterminate { message, metadata } => {
             PortError::indeterminate_with_metadata(message, metadata)
         }
+        error if !error.is_retryable() => PortError::non_retryable(error.to_string()),
         error => PortError::new(error.to_string()),
     }
 }

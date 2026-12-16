@@ -6263,9 +6263,9 @@ dependencies = [
 
 [[package]]
 name = "prompty"
-version = "2.0.2"
+version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4abaed5776864d59f6de90250666cd956e825cac07cdede7ac6cda9ff056a811"
+checksum = "ad743046649985b91d240d176cac312047eb39c513796ede8de4c520423f9995"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6283,9 +6283,9 @@ dependencies = [
 
 [[package]]
 name = "prompty-anthropic"
-version = "2.0.2"
+version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74837e1ab2c716d49d5a513298b0a239adc08baa8cf3aff532b161debd5d8fdb"
+checksum = "ca9316cd10b5f4c33bf47d2ef16fc23cbe897816d11fe3acafa83f79f41fbe3e"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6299,9 +6299,9 @@ dependencies = [
 
 [[package]]
 name = "prompty-foundry"
-version = "2.0.2"
+version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8c600d733d23994b4c4c7d47deb04fa165de9544d9ace71eadc1ab3d290bfee"
+checksum = "2c1d8bdea3a947f0deb235cf62aebbf4792493bee022b30cb8ee7cb423ba2641"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -6319,9 +6319,9 @@ dependencies = [
 
 [[package]]
 name = "prompty-openai"
-version = "2.0.2"
+version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f33d5ecfbeeef99e9b75e8debe3a0fa3c0b3cf8fdb7dfe135af32ba727dadbc4"
+checksum = "be81e843e366ab87a2c826e4bebebb4fa0a57077b3b384faf9312247d1021411"
 dependencies = [
  "async-trait",
  "bytes",
