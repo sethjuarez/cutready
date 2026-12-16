@@ -801,6 +801,21 @@ fn production_factory_selects_openai_responses_without_agentive_transport() {
 }
 
 #[test]
+fn invoker_error_to_port_fails_fast_only_on_deterministic_http_errors() {
+    for (status, retryable) in [
+        (400, false),
+        (404, false),
+        (408, true),
+        (429, true),
+        (503, true),
+    ] {
+        let port = invoker_error_to_port(InvokerError::http_status_error(status, "boom"));
+        assert_eq!(port.retryable, retryable, "HTTP {status}");
+    }
+    assert!(invoker_error_to_port(InvokerError::Execute("connection reset".into())).retryable);
+}
+
+#[test]
 fn production_factory_maps_reasoning_effort_to_prompty_options() {
     let config = LlmConfig {
         provider: LlmProvider::Openai,
@@ -901,7 +916,7 @@ fn production_factory_omits_chat_reasoning_effort_from_openai_wire_args() {
 fn prompty_production_dependencies_remain_pinned_to_a_single_revision() {
     // Production Prompty crates are pinned to one immutable crates.io release.
     // Bump this constant whenever the pin moves.
-    const VERSION: &str = "2.0.2";
+    const VERSION: &str = "2.1.1";
     let manifest = include_str!("../Cargo.toml");
     let app_manifest = include_str!("../../../src-tauri/Cargo.toml");
     // The lockfile lives at the workspace root, three directories above
