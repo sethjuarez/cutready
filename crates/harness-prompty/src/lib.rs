@@ -123,6 +123,7 @@ pub trait DurableRunStore: Send + Sync {
 }
 
 mod adapter;
+mod message_convert;
 mod model;
 mod runner;
 

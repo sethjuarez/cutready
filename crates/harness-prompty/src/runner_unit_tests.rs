@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::ContextAssetExcerpt;
-use harness_contract::execution::{FunctionCall, ImageUrl};
+use harness_contract::execution::{FunctionCall, ImageUrl, MessageContent};
 use harness_contract::tools::ToolDefinition;
 
 /// A host that owns no real tools or project references. The delegation and
@@ -105,6 +105,9 @@ impl DurableRunStore for RecordingDurableStore {
 #[derive(Clone)]
 enum ScriptedReply {
     Completion(String),
+    /// A final reply whose port, like a delegated Responses completion, reports output
+    /// text but no assistant message.
+    CompletionWithoutAssistantMessage(String),
     ToolCall(ToolCall),
     #[allow(dead_code)]
     Blocking,
@@ -182,6 +185,17 @@ impl ModelPort for ScriptedModelPort {
                         total_tokens: 5,
                     }),
                     metadata: json!({"transport": "native-script"}),
+                })
+            }
+            ScriptedReply::CompletionWithoutAssistantMessage(text) => {
+                stream.emit(ModelStreamChunk::Text(text.clone())).await;
+                Ok(ModelInvocationResponse {
+                    output: Some(Value::String(text)),
+                    assistant_messages: Some(Vec::new()),
+                    tool_requests: Some(Vec::new()),
+                    next_context_state: None,
+                    usage: None,
+                    metadata: Value::Null,
                 })
             }
             ScriptedReply::ToolCall(tool_call) => {
@@ -546,6 +560,48 @@ async fn no_tools_streaming_completion_preserves_history_and_usage() {
         .unwrap()
         .iter()
         .any(|event| matches!(event, AgentEvent::Done { .. })));
+}
+
+#[tokio::test]
+async fn final_reply_without_assistant_message_still_ends_transcript() {
+    let project = tempfile::tempdir().unwrap();
+    let provider = ScriptedModelPort::new([
+        ScriptedReply::ToolCall(ToolCall {
+            id: "call-list".into(),
+            call_type: "function".into(),
+            function: FunctionCall {
+                name: "list_project_files".into(),
+                arguments: "{}".into(),
+            },
+        }),
+        ScriptedReply::CompletionWithoutAssistantMessage("Here is the sketch summary.".into()),
+    ]);
+
+    let result = run_script_in_crate(
+        provider,
+        project.path(),
+        "prompty-missing-final-assistant",
+        vec![ChatMessage::user("Summarize the sketch.")],
+        Vec::new(),
+        false,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.response, "Here is the sketch summary.");
+    let last = result.messages.last().unwrap();
+    assert_eq!(last.role, "assistant");
+    assert_eq!(last.text(), Some("Here is the sketch summary."));
+    assert_eq!(
+        result
+            .messages
+            .iter()
+            .filter(|message| message.text() == Some("Here is the sketch summary."))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

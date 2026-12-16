@@ -11,9 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use prompty::types::{
-    ContentPart as PromptyContentPart, ContentPartKind as PromptyContentPartKind, Message, Role,
-};
+use prompty::types::{ContentPart as PromptyContentPart, Message, Role};
 use prompty::{
     CancellationToken, Clock, ContextCandidate, ContextDecision, ContextDisposition, ContextError,
     ContextPackingStrategy, ContextPipeline, ContextRequest, ContextSource as PromptyContextSource,
@@ -28,14 +26,19 @@ use prompty::{
 };
 use serde_json::{json, Value};
 
+use crate::message_convert::{
+    native_content_part_to_prompty, prompty_message_bytes, prompty_message_chars,
+    prompty_message_text, prompty_message_tool_calls,
+};
+pub use crate::message_convert::{native_to_prompty_message, prompty_to_native_message};
 use crate::{DurableRunStore, PromptyHost, ResolvedProjectReference};
 use harness_contract::routing::HistoryStrategy;
 use harness_contract::tools::ToolExecutionContext;
 
 use harness_contract::execution::{
     estimate_message_chars, parse_tool_arguments, AgentEvent, ChatMessage, ContentPart,
-    ContextItem, MessageContent, RunCancellation, RunResult, ToolCall, ToolExecutionStatus,
-    ToolOutput, Usage, VisionConfig, WebAccessConfig,
+    ContextItem, RunCancellation, RunResult, ToolCall, ToolExecutionStatus, ToolOutput, Usage,
+    VisionConfig, WebAccessConfig,
 };
 
 const CANCELLED_ERROR: &str = "Agent run cancelled";
@@ -570,13 +573,17 @@ async fn run_turn(turn: PromptyTurn) -> Result<RunResult, String> {
         }
     }
 
-    let final_messages = result
+    let mut final_messages = result
         .commit
         .messages
         .iter()
         .map(prompty_to_native_message)
         .collect::<Result<Vec<_>, _>>()?;
-    let response = output_text(result.commit.output.as_ref())
+    let committed_output = output_text(result.commit.output.as_ref());
+    if let Some(Value::String(output)) = result.commit.output.as_ref() {
+        ensure_final_assistant_reply(&mut final_messages, output);
+    }
+    let response = committed_output
         .or_else(|| {
             final_messages
                 .iter()
@@ -618,6 +625,23 @@ fn turn_error_message(output: Option<&Value>, fallback: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or(fallback)
         .to_string()
+}
+
+/// Keeps the final reply visible when a model port committed output text without an
+/// assistant message for it, so the transcript and later turns don't lose the answer.
+fn ensure_final_assistant_reply(messages: &mut Vec<ChatMessage>, response: &str) {
+    if response.trim().is_empty() {
+        return;
+    }
+    let already_present = messages.last().is_some_and(|message| {
+        message.role == "assistant"
+            && message
+                .text()
+                .is_some_and(|text| text.trim() == response.trim())
+    });
+    if !already_present {
+        messages.push(ChatMessage::assistant(response));
+    }
 }
 
 fn output_text(output: Option<&Value>) -> Option<String> {
@@ -1794,170 +1818,6 @@ impl IdGenerator for UuidGenerator {
     fn next_id(&self, kind: &str) -> String {
         format!("{kind}:{}", uuid::Uuid::new_v4())
     }
-}
-
-pub fn native_to_prompty_message(message: &ChatMessage) -> Result<Message, String> {
-    let role = match message.role.as_str() {
-        "system" => Role::System,
-        "user" => Role::User,
-        "assistant" => Role::Assistant,
-        "tool" => Role::Tool,
-        role => return Err(format!("Unsupported chat message role '{role}'")),
-    };
-    let parts = match &message.content {
-        Some(MessageContent::Text(text)) => vec![PromptyContentPart::text(text)],
-        Some(MessageContent::Parts(parts)) => parts
-            .iter()
-            .map(native_content_part_to_prompty)
-            .collect::<Result<Vec<_>, _>>()?,
-        None => Vec::new(),
-    };
-    let mut metadata = serde_json::Map::new();
-    if let Some(tool_calls) = &message.tool_calls {
-        metadata.insert(
-            "tool_calls".into(),
-            serde_json::to_value(tool_calls).map_err(|error| error.to_string())?,
-        );
-    }
-    if let Some(tool_call_id) = &message.tool_call_id {
-        metadata.insert("tool_call_id".into(), Value::String(tool_call_id.clone()));
-    }
-    Ok(Message {
-        role,
-        parts,
-        metadata: Value::Object(metadata),
-    })
-}
-
-fn native_content_part_to_prompty(part: &ContentPart) -> Result<PromptyContentPart, String> {
-    match part {
-        ContentPart::Text { text } => Ok(PromptyContentPart::text(text)),
-        ContentPart::ImageUrl { image_url } => Ok(PromptyContentPart::image(
-            &image_url.url,
-            image_url.detail.clone(),
-            media_type_from_data_uri(&image_url.url),
-        )),
-    }
-}
-
-pub fn prompty_to_native_message(message: &Message) -> Result<ChatMessage, String> {
-    let role = match message.role {
-        Role::System => "system",
-        Role::Developer => "system",
-        Role::User => "user",
-        Role::Assistant => "assistant",
-        Role::Tool => "tool",
-    }
-    .to_string();
-    let parts = message
-        .parts
-        .iter()
-        .map(prompty_content_part_to_native)
-        .collect::<Result<Vec<_>, _>>()?;
-    let content = match parts.as_slice() {
-        [] => None,
-        [ContentPart::Text { text }] => Some(MessageContent::Text(text.clone())),
-        _ => Some(MessageContent::Parts(parts)),
-    };
-    let tool_calls = message
-        .metadata
-        .get("tool_calls")
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|error| format!("Invalid assistant tool-call metadata: {error}"))?;
-    let tool_call_id = message
-        .metadata
-        .get("tool_call_id")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    Ok(ChatMessage {
-        role,
-        content,
-        tool_calls,
-        tool_call_id,
-    })
-}
-
-fn prompty_content_part_to_native(part: &PromptyContentPart) -> Result<ContentPart, String> {
-    match &part.kind {
-        PromptyContentPartKind::TextPart { value } => Ok(ContentPart::Text {
-            text: value.clone(),
-        }),
-        PromptyContentPartKind::ImagePart { source, detail, .. } => Ok(ContentPart::ImageUrl {
-            image_url: harness_contract::execution::ImageUrl {
-                url: source.clone(),
-                detail: detail.clone(),
-            },
-        }),
-        PromptyContentPartKind::FilePart { .. } => {
-            Err("CutReady chat messages do not support Prompty file content parts".into())
-        }
-        PromptyContentPartKind::AudioPart { .. } => {
-            Err("CutReady chat messages do not support Prompty audio content parts".into())
-        }
-    }
-}
-
-fn prompty_message_tool_calls(message: &Message) -> Vec<ToolCall> {
-    message
-        .metadata
-        .get("tool_calls")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default()
-}
-
-fn media_type_from_data_uri(source: &str) -> Option<String> {
-    source
-        .strip_prefix("data:")
-        .and_then(|value| value.split_once(';'))
-        .map(|(media_type, _)| media_type.to_string())
-}
-
-fn prompty_message_text(message: &Message) -> String {
-    message
-        .parts
-        .iter()
-        .map(|part| match &part.kind {
-            PromptyContentPartKind::TextPart { value } => value.clone(),
-            PromptyContentPartKind::ImagePart { .. } => "[image]".into(),
-            PromptyContentPartKind::FilePart { .. } => "[file]".into(),
-            PromptyContentPartKind::AudioPart { .. } => "[audio]".into(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn prompty_message_chars(messages: &[Message]) -> usize {
-    messages
-        .iter()
-        .map(|message| {
-            message
-                .parts
-                .iter()
-                .map(|part| match &part.kind {
-                    PromptyContentPartKind::TextPart { value } => value.chars().count(),
-                    PromptyContentPartKind::ImagePart { .. } => 200,
-                    PromptyContentPartKind::FilePart { .. } => 200,
-                    PromptyContentPartKind::AudioPart { .. } => 200,
-                })
-                .sum::<usize>()
-        })
-        .sum()
-}
-
-fn prompty_message_bytes(message: &Message) -> usize {
-    message
-        .parts
-        .iter()
-        .map(|part| match &part.kind {
-            PromptyContentPartKind::TextPart { value } => value.len(),
-            PromptyContentPartKind::ImagePart { source, .. }
-            | PromptyContentPartKind::FilePart { source, .. }
-            | PromptyContentPartKind::AudioPart { source, .. } => source.len(),
-        })
-        .sum()
 }
 
 #[cfg(test)]
