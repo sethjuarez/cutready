@@ -91,8 +91,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      # Pinned: Rust 1.100 crashes Windows test binaries (0xc0000005 at thread exit)
+      # with stronghold-runtime. Unpin (back to @stable) once fixed upstream.
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.1
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
