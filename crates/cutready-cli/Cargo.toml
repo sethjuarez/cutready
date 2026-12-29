@@ -1,6 +1,6 @@
 [package]
 name = "cutready-cli"
-version = "1.37.0"
+version = "1.38.0"
 edition = "2021"
 publish = false
 description = "The CutReady command line (`cutready-cli`): edit and validate project documents and serve them to agents over MCP (stdio), through the same core and op log as the app."

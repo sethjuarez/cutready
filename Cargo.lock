@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "cutready"
-version = "1.37.0"
+version = "1.38.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1706,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "cutready-cli"
-version = "1.37.0"
+version = "1.38.0"
 dependencies = [
  "chrono",
  "cutready-core",
