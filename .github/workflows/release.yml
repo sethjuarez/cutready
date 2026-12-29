@@ -148,7 +148,7 @@ jobs:
           key: release-${{ matrix.key }}
 
       - name: Configure sccache
-        uses: mozilla-actions/sccache-action@v0.0.7
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Install frontend dependencies
         run: npm ci
