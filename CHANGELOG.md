@@ -10,6 +10,13 @@
 
 Release Please manages this changelog. Do not edit manually.
 
+## [1.38.1](https://github.com/sethjuarez/cutready/compare/v1.38.0...v1.38.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **release:** sync Cargo.lock and cutready-cli to 1.38.0 ([#372](https://github.com/sethjuarez/cutready/issues/372)) ([27a31d7](https://github.com/sethjuarez/cutready/commit/27a31d715c28827ef9a2e5eea78b96956ed68ad0))
+
 ## [1.38.0](https://github.com/sethjuarez/cutready/compare/v1.37.0...v1.38.0) (2026-12-16)
 
 
