@@ -4,7 +4,10 @@
 //
 // Stores are read through `getState()` inside function bodies only, so the
 // circular imports between these modules are safe.
-import { setDraftlineWorkspacePath } from "../services/draftlineVersioning";
+import { moveDraftlineProjectFolder, setDraftlineWorkspacePath, type MoveProjectFolderResult } from "../services/draftlineVersioning";
+import { createCoalescedRefresh } from "../services/coalescedRefresh";
+import { settleDocumentWrites } from "../services/documentSaves";
+import { workspaceIpc } from "../ipc/workspace";
 import {
   DraftlineErrorCode,
   draftlineErrorCode,
@@ -12,6 +15,7 @@ import {
   isStaleMergeTokenError,
   MERGE_UPDATES_CHANGED_MESSAGE,
   mergeNeedsDeveloperMessage,
+  SAVE_BEFORE_MOVE_MESSAGE,
 } from "../services/draftlineErrors";
 import { getGitHubAuthStatus } from "../services/githubSetup";
 import { draftlinePathVariants } from "../utils/draftlinePaths";
@@ -45,6 +49,25 @@ export function beginWorkspaceGeneration(path: string | null): void {
 
 export function currentWorkspaceGeneration(): number {
   return workspaceGeneration;
+}
+
+/** Draftline announces a move before its command returns and before the new root is open. */
+export function createWorkspaceRefresh(refresh: () => Promise<void>) {
+  const refresher = createCoalescedRefresh(async () => {
+    const { currentProject, movingProjectRoot } = useAppStore.getState();
+    if (currentProject && !movingProjectRoot) await refresh();
+  });
+  const unsubscribe = useAppStore.subscribe((state, previous) => {
+    // Also replace any in-flight results dropped during a refused move.
+    if (previous.movingProjectRoot && !state.movingProjectRoot) void refresher.request();
+  });
+  return {
+    request: refresher.request,
+    dispose() {
+      unsubscribe();
+      refresher.dispose();
+    },
+  };
 }
 
 /** Invalidates any in-flight remote detection; returns the new generation. */
@@ -207,6 +230,68 @@ export async function flushEditorWrites(): Promise<void> {
   const failed = results.find((result) => result.status === "rejected" || result.value === false);
   if (failed) {
     throw new Error("CutReady couldn't save an open editor's latest changes. Nothing was moved; try again.");
+  }
+}
+
+export async function moveProjectFolder(to: string): Promise<MoveProjectFolderResult> {
+  const get = useAppStore.getState;
+  const set = useAppStore.setState;
+  const project = get().currentProject;
+  if (!project) throw new Error("Open a project first.");
+  if (get().movingProjectRoot) throw new Error("A project folder move is already in progress.");
+  const oldRoot = project.repo_root;
+  set({ movingProjectRoot: oldRoot });
+  try {
+    await settleDocumentWrites();
+    await useVersioningStore.getState().checkDirty({ forMove: true });
+    if (get().currentProject !== project) throw new Error("The open project changed. Nothing was moved.");
+    if (useVersioningStore.getState().isDirty) throw new Error(SAVE_BEFORE_MOVE_MESSAGE);
+    const openPaths = Array.from(new Set([...get().openTabs, ...get().splitTabs].filter(isDocumentTab).map((tab) => tab.path)));
+    // Editors must not write back into the old folder once it has moved.
+    for (const path of openPaths) suppressEditorFlush(path);
+    let result: MoveProjectFolderResult;
+    try {
+      result = await moveDraftlineProjectFolder(to);
+    } catch (err) {
+      if (draftlineErrorCode(err) === DraftlineErrorCode.ProjectStateStranded) {
+        // Content and local history are split. Keep editor flushes suppressed until repair.
+        set({ moveFolderDialogOpen: false });
+        await get().closeProject({ force: true });
+      } else {
+        clearSuppressedEditorFlushes(openPaths);
+      }
+      throw err;
+    }
+    set({ moveFolderDialogOpen: false });
+    // Keep a way back to the moved project even if reopening it fails below.
+    await workspaceIpc.addRecentProject(result.projectRoot).catch(console.error);
+    await get().removeRecentProject(oldRoot);
+    set({ error: null });
+    await get().openProject(result.projectRoot);
+    globalThis.setTimeout(() => clearSuppressedEditorFlushes(openPaths), 100);
+    const reopened = get().currentProject;
+    if (!reopened || reopened === project) {
+      const reason = get().error ?? "it didn't open";
+      await get().closeProject({ force: true });
+      useToastStore.getState().show(
+        `Moved the project to ${result.projectRoot}, but couldn't reopen it (${reason}). Open it from Recent Projects.`,
+        10000,
+        "error",
+      );
+      return result;
+    }
+    const where = result.to ? `${result.to}/` : "the repository root";
+    const leftBehind = result.leftBehind.length
+      ? ` ${result.leftBehind.length} untracked file${result.leftBehind.length === 1 ? "" : "s"} stayed behind: ${result.leftBehind.slice(0, 3).join(", ")}${result.leftBehind.length > 3 ? "…" : ""}`
+      : "";
+    useToastStore.getState().show(
+      `Moved the project to ${where}. Its history moved with it.${leftBehind}`,
+      leftBehind ? 8000 : 5000,
+      leftBehind ? "warning" : "success",
+    );
+    return result;
+  } finally {
+    set({ movingProjectRoot: null });
   }
 }
 

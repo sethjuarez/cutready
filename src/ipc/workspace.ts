@@ -10,6 +10,7 @@ import type {
 } from "@draftline/client";
 
 export const workspaceIpc = {
+  addRecentProject: (path: string) => invoke<void>("add_recent_project", { path }),
   /** The parent folder last used to create, clone or open a workspace, if any. */
   lastParentFolder: () => invoke<string | null>("get_last_parent_folder"),
   /** Clones `url` into `dest`; resolves to the folder Draftline opened (the managed folder in a hybrid repo). */

@@ -22,7 +22,7 @@ import { useVersioningStore } from "./stores/versioningStore";
 import { useSyncStore } from "./stores/syncStore";
 import { useToastStore } from "./stores/toastStore";
 import { useUpdateStore } from "./stores/updateStore";
-import { createCoalescedRefresh } from "./services/coalescedRefresh";
+import { createWorkspaceRefresh } from "./stores/workspaceHelpers";
 import { openStartupProject as runStartupProject } from "./services/startupProject";
 
 function App() {
@@ -72,8 +72,7 @@ function App() {
 
   useEffect(() => {
     let disposed = false;
-    const refresher = createCoalescedRefresh(async () => {
-      if (!useAppStore.getState().currentProject) return;
+    const refresher = createWorkspaceRefresh(async () => {
       const versioning = useVersioningStore.getState();
       const sync = useSyncStore.getState();
       await Promise.all([

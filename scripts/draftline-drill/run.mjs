@@ -2,10 +2,12 @@
 // Live Draftline drills: real CutReady debug app, real git, Auditaur-observed.
 //
 //   node scripts/draftline-drill/run.mjs [--only S01,S02] [--group core]
-//        [--attach <auditaur session file>] [--keep] [--report <path>]
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+//        [--attach <isolated drill session file>] [--keep] [--report <path>]
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { parseEnv } from "node:util";
+import { ownsIsolatedProfile, setup, teardown } from "../auditaur-drill-fixture.mjs";
 import { AppSession, activeCutReadySession } from "./app.mjs";
 import { DrillContext } from "./context.mjs";
 import { fakeGitHub } from "./fakeGitHub.mjs";
@@ -35,14 +37,21 @@ if (unknown.length || !selected.length) {
 }
 
 mkdirSync(dirname(reportPath), { recursive: true });
-process.env.CUTREADY_GITHUB_API_BASE = await fakeGitHub.start();
+let ownsProfile = false;
 let exitCode = 0;
 try {
+  process.env.CUTREADY_GITHUB_API_BASE = await fakeGitHub.start();
   if (args.attach) {
     await app.attach(args.attach);
+    const startup = await app.eval(`window.__TAURI_INTERNALS__.invoke("get_startup_project_path")`);
+    if (!ownsIsolatedProfile(startup)) throw new Error("--attach requires an app launched by an isolated Auditaur fixture.");
   } else {
     const active = activeCutReadySession();
-    if (active) throw new Error(`A CutReady Auditaur session is already running (pid ${active.pid}); close it or pass --attach.`);
+    if (active) throw new Error(`A CutReady Auditaur session is already running (pid ${active.pid}); close it before running drills.`);
+    const envFile = join(root, "drill.env");
+    setup({ prefix: FIXTURE_PREFIX }, envFile);
+    ownsProfile = true;
+    Object.assign(process.env, parseEnv(readFileSync(envFile, "utf8")));
     const home = standalone(join(root, "_home"));
     await app.launch(home.folder);
   }
@@ -84,11 +93,12 @@ try {
   console.error(err);
   exitCode = 1;
 } finally {
-  report.finishedAt = new Date().toISOString();
-  writeReport();
-  await forgetDrillProjects();
   app.stop();
   fakeGitHub.stop();
+  // Attached sessions' fixtures restore their own profile after their app stops.
+  if (ownsProfile) teardown();
+  report.finishedAt = new Date().toISOString();
+  writeReport();
   if (!args.keep) rmSync(root, { recursive: true, force: true });
 }
 
@@ -111,30 +121,6 @@ async function alive(session) {
     return true;
   } catch {
     return false;
-  }
-}
-
-async function forgetDrillProjects() {
-  if (app.sessionId) {
-    try {
-      await app.eval(`(() => {
-        const v = localStorage.getItem("cutready:lastProject");
-        if (v && v.includes(${JSON.stringify(FIXTURE_PREFIX)})) localStorage.removeItem("cutready:lastProject");
-        return true;
-      })()`, { timeoutMs: 15_000 });
-    } catch { /* app may be gone */ }
-  }
-  const store = process.platform === "win32" && process.env.APPDATA
-    ? join(process.env.APPDATA, "com.cutready.app", "recent-projects.json")
-    : null;
-  if (!store || !existsSync(store)) return;
-  try {
-    const data = JSON.parse(readFileSync(store, "utf8"));
-    if (!Array.isArray(data.recent_projects)) return;
-    data.recent_projects = data.recent_projects.filter((p) => !String(p?.path ?? "").includes(FIXTURE_PREFIX));
-    writeFileSync(store, `${JSON.stringify(data, null, 2)}\n`);
-  } catch (err) {
-    log(`Could not prune recent projects: ${err}`);
   }
 }
 

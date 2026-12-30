@@ -24,6 +24,7 @@ vi.mock("../services/githubSetup", () => ({
 }));
 
 import { registerEditorFlush, useAppStore } from "../stores/appStore";
+import { beginWorkspaceGeneration, createWorkspaceRefresh } from "../stores/workspaceHelpers";
 import { useVersioningStore } from "../stores/versioningStore";
 import { useSyncStore } from "../stores/syncStore";
 import { useChatStore } from "../stores/chatStore";
@@ -68,6 +69,7 @@ const originalState = {
   loadProjects: useAppStore.getState().loadProjects,
   loadSidebarOrder: useAppStore.getState().loadSidebarOrder,
   openProject: useAppStore.getState().openProject,
+  removeRecentProject: useAppStore.getState().removeRecentProject,
   createProject: useAppStore.getState().createProject,
 };
 
@@ -114,6 +116,7 @@ describe("project switch store side effects", () => {
       chatError: null,
       chatInputDraft: "",
     });
+    useToastStore.setState({ toasts: [] });
     useVersioningStore.setState({
       ...originalVersioningState,
       isDirty: false,
@@ -400,9 +403,78 @@ describe("project switch store side effects", () => {
     useAppStore.setState({ closeProject: realCloseProject });
 
     expect(closeProject).toHaveBeenCalled();
+    expect(useAppStore.getState().movingProjectRoot).toBeNull();
     expect(mockInvoke).toHaveBeenCalledWith("add_recent_project", { path: "D:\\workspace\\cutready" });
     expect(show).toHaveBeenCalledWith(expect.stringMatching(/couldn't reopen it \(folder is busy\)/), 10000, "error");
     show.mockRestore();
+  });
+
+  it("coalesces move events through reopen and drops stale dirty results and errors", async () => {
+    const destination = "D:\\workspace\\cutready";
+    const roots: string[] = [];
+    const refresh = createWorkspaceRefresh(async () => {
+      roots.push(useAppStore.getState().currentProject!.repo_root);
+    });
+    let rejectOld!: (error: Error) => void;
+    let resolveOld!: (value: unknown) => void;
+    const oldError = new Promise((_, reject) => { rejectOld = reject; });
+    const oldResult = new Promise((resolve) => { resolveOld = resolve; });
+    beginWorkspaceGeneration(oldProject.repo_root);
+    useAppStore.setState({
+      currentProject: oldProject,
+      loading: true,
+      removeRecentProject: vi.fn(async () => {}),
+      openProject: async (path) => {
+        await refresh.request();
+        beginWorkspaceGeneration(path);
+        useAppStore.setState({ currentProject: { root: path, repo_root: path, name: "cutready" } });
+        await refresh.request();
+      },
+    });
+    const pending = [oldError, oldResult];
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "get_changes") return pending.shift() ?? { files: [] };
+      if (command === "move_project_folder") {
+        rejectOld(new Error("folder moved"));
+        await Promise.all([refresh.request(), refresh.request()]);
+        return { projectRoot: destination, from: "", to: "cutready", hybrid: true, leftBehind: [] };
+      }
+      return null;
+    });
+    try {
+      await refresh.request(); // Ordinary loading does not block a refresh.
+      const staleError = useVersioningStore.getState().checkDirty();
+      const staleResult = useVersioningStore.getState().checkDirty();
+      await vi.waitFor(() => expect(pending).toHaveLength(0));
+      await useAppStore.getState().moveProjectFolder("cutready");
+      resolveOld({ files: [{ path: "old.sk" }] });
+      await Promise.all([staleError, staleResult]);
+      expect(roots).toEqual([oldProject.repo_root, destination]);
+      expect(useVersioningStore.getState().isDirty).toBe(false);
+      expect(useToastStore.getState().toasts.map((t) => t.type)).toEqual(["success"]);
+    } finally {
+      refresh.dispose();
+    }
+  });
+
+  it("refuses to move when checking changes fails and resumes refreshes on the original folder", async () => {
+    beginWorkspaceGeneration(oldProject.repo_root);
+    useAppStore.setState({ currentProject: oldProject });
+    mockInvoke.mockRejectedValue(new Error("disk unavailable"));
+    const refresh = createWorkspaceRefresh(() => useVersioningStore.getState().checkDirty());
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(useAppStore.getState().moveProjectFolder("cutready")).rejects.toThrow("disk unavailable");
+      expect(mockInvoke).not.toHaveBeenCalledWith("move_project_folder", expect.anything());
+      expect(useAppStore.getState().movingProjectRoot).toBeNull();
+      await vi.waitFor(() => expect(useToastStore.getState().toasts).toContainEqual(expect.objectContaining({
+        message: "Could not check project changes: disk unavailable",
+        type: "error",
+      })));
+    } finally {
+      log.mockRestore();
+      refresh.dispose();
+    }
   });
 
   it("refuses to move the project folder with unsaved changes and keeps it open after a refusal", async () => {
@@ -426,6 +498,7 @@ describe("project switch store side effects", () => {
     );
     useVersioningStore.setState({ checkDirty: async () => useVersioningStore.setState({ isDirty: false }) });
     await expect(useAppStore.getState().moveProjectFolder("occupied")).rejects.toMatchObject({ code: "folder_move_refused" });
+    expect(useAppStore.getState().movingProjectRoot).toBeNull();
     expect(openProject).not.toHaveBeenCalled();
     expect(useAppStore.getState().moveFolderDialogOpen).toBe(true);
   });

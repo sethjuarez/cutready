@@ -3,7 +3,8 @@
   "mockLlm": true,
   "globalSettings": {
     "seed": {
-      "aiAgentExecutionEngine": "prompty"
+      "aiAgentExecutionEngine": "prompty",
+      "aiApplyMode": "auto"
     }
   },
   "notes": [

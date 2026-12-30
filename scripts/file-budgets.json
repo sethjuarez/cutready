@@ -39,6 +39,6 @@
     "src/components/StoryboardView.tsx": 1542,
     "src/devMock.ts": 1368,
     "src/hooks/useSettings.ts": 999,
-    "src/stores/appStore.ts": 1923
+    "src/stores/appStore.ts": 1857
   }
 }

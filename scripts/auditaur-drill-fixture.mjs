@@ -37,7 +37,7 @@
 //   notes          [{ path, body }]
 //   files          [{ path, body } | { path, json } | { path, base64 }]  any other project file
 //   projects       [{ path, name, description, sketches }]  (multi-project repo)
-//   globalSettings { seed: { key: value } }  merged into app settings.json
+//   globalSettings { seed: { key: value } }  merged into fresh settings (existing settings for realVault)
 //   appStores      [{ file, clear, json }]  app-data files or dirs backed up (then cleared and/or seeded)
 //   recentProjects [{ name, sketches, notes, files }]  extra project folders (<root>-<name>) seeded as the only recents
 //   remote         true: an empty bare repo at <root>-remote.git (main) for collaboration drills;
@@ -80,6 +80,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -99,8 +100,19 @@ const DRILL_WEBVIEW_DIR = join(DRILL_DIR, "webview");
 const COLLABORATOR = { name: "Drill Collaborator", email: "collaborator@drill.test" };
 const SEEDER = { name: "Drill Seed", email: "seed@drill.test" };
 
-const [command, ...args] = process.argv.slice(2);
-try {
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) await main();
+
+async function main() {
+  const [command, ...args] = process.argv.slice(2);
+  try {
+    await run(command, args);
+  } catch (error) {
+    console.error(`[auditaur-drill-fixture] ${error.message}`);
+    process.exitCode = 1;
+  }
+}
+
+async function run(command, args) {
   if (command === "setup") setup(args[0]);
   else if (command === "teardown") teardown();
   else if (command === "expect-json") expectJson(args[0], args[1]);
@@ -114,34 +126,45 @@ try {
   else if (command === "reset") reset();
   else if (command === "expect-mock-llm") expectMockLlm(args[0]);
   else throw new Error(`unknown command ${JSON.stringify(command)}; use setup, teardown, reset, expect-json, expect-file, expect-agent-runs, expect-mock-llm, write, connect-remote, collaborator-save, collaborator-branch, or expect-remote`);
-} catch (error) {
-  console.error(`[auditaur-drill-fixture] ${error.message}`);
-  // A failed setup must not leave the mock model server running.
-  if (command === "setup" && existsSync(STATE)) stopMockLlm(JSON.parse(readFileSync(STATE, "utf8")));
-  process.exit(1);
 }
 
-function setup(specPath) {
-  if (!specPath) throw new Error("setup needs a fixture spec path");
-  const envFile = process.env.AUDITAUR_DRILL_ENV_FILE;
+export function setup(specOrPath, envFile = process.env.AUDITAUR_DRILL_ENV_FILE) {
+  if (!specOrPath) throw new Error("setup needs a fixture spec path");
   if (!envFile) throw new Error("setup must run as an `auditaur drill test` setup hook (AUDITAUR_DRILL_ENV_FILE is unset)");
   ensureNoRunningCutReady();
   if (existsSync(STATE)) {
     console.log("Recovering from an unfinished drill run first.");
     teardown();
   }
-  const spec = JSON.parse(readFileSync(resolve(specPath), "utf8"));
+  const spec = typeof specOrPath === "string" ? JSON.parse(readFileSync(resolve(specOrPath), "utf8")) : specOrPath;
+  try {
+    prepareFixture(spec, envFile);
+  } catch (error) {
+    teardown();
+    throw error;
+  }
+}
+
+export function ownsIsolatedProfile(startupPath) {
+  if (!existsSync(STATE)) return false;
+  const state = JSON.parse(readFileSync(STATE, "utf8"));
+  return state.isolated && startupPath === state.projectRoot;
+}
+
+function saveFixtureState(state) {
+  const temp = `${STATE}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`);
+  renameSync(temp, STATE);
+}
+
+function prepareFixture(spec, envFile) {
   const prefix = spec.prefix ?? "cutready-drill-";
   const repoRoot = mkdtempSync(join(tmpdir(), prefix));
   const projectRoot = spec.hybrid ? childPath(repoRoot, spec.hybrid.folder ?? "cutready") : repoRoot;
-  const state = { projectRoot, repoRoot, prefix, backups: [] };
+  const state = { projectRoot, repoRoot, prefix, backups: [], isolated: !spec.realVault };
   mkdirSync(BACKUP_DIR, { recursive: true });
   // Persist state (atomically) before mutating user stores so a crash can always be undone.
-  const saveState = () => {
-    const temp = `${STATE}.tmp`;
-    writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`);
-    renameSync(temp, STATE);
-  };
+  const saveState = () => saveFixtureState(state);
   saveState();
 
   mkdirSync(projectRoot, { recursive: true });
@@ -162,9 +185,15 @@ function setup(specPath) {
   // Every launch refreshes OAuth and rewrites the credential vault; keep the user's real one intact.
   // Back up both locations: the app moves a legacy vault into the app data folder on first use.
   // The backup stays as a safety net even when the app uses the throwaway drill vault.
-  for (const path of vaultPaths()) {
-    backup(state, path);
-    saveState();
+  // Opening any project can reorder/evict recents and replace last_parent_folder.
+  // Save the entire store (including absence) before even a dedicated recents seed.
+  const stores = ["identity.json", "ui-settings.json", "feedback.json", ".window-state.json"].map(appStorePath);
+  for (const path of [...vaultPaths(), recentProjectsPath(), globalSettingsPath(), ...stores]) backup(state, path);
+  for (const store of state.stores.appStores) backup(state, appStorePath(store.file));
+  saveState();
+  rmSync(recentProjectsPath(), { force: true });
+  if (state.isolated) {
+    for (const path of [globalSettingsPath(), ...stores]) rmSync(path, { force: true });
   }
   rmSync(DRILL_VAULT_DIR, { recursive: true, force: true });
   if (!spec.realVault) {
@@ -176,19 +205,10 @@ function setup(specPath) {
     mkdirSync(DRILL_WEBVIEW_DIR, { recursive: true });
     appendFileSync(envFile, `WEBVIEW2_USER_DATA_FOLDER=${DRILL_WEBVIEW_DIR}\n`);
   }
-  if (state.stores.settingsSeed) {
-    backup(state, globalSettingsPath());
-    saveState();
-  }
-  for (const store of state.stores.appStores) {
-    backup(state, appStorePath(store.file));
-    saveState();
-  }
   seedAppStores(state.stores);
 
   if (spec.recentProjects?.length) {
     const path = recentProjectsPath();
-    backup(state, path);
     state.extraRoots = spec.recentProjects.map(({ name }) => `${projectRoot}-${name}`);
     saveState();
     const recent = spec.recentProjects.map((project, index) => {
@@ -228,7 +248,7 @@ function setup(specPath) {
   console.log(`Drill fixture ready at ${projectRoot}`);
 }
 
-function teardown() {
+export function teardown() {
   if (!existsSync(STATE)) return;
   const state = JSON.parse(readFileSync(STATE, "utf8"));
   // Stop the mock first so a refused restore below can't leave it running.
@@ -242,6 +262,15 @@ function teardown() {
   let failed = false;
   for (const { path, existed, copy } of state.backups ?? []) {
     try {
+      if (existed && statSync(copy).isFile()) {
+        const original = readFileSync(copy);
+        if (existsSync(path) && readFileSync(path).equals(original)) continue;
+        mkdirSync(dirname(path), { recursive: true });
+        const temp = `${path}.drill-${process.pid}.tmp`;
+        writeFileSync(temp, original, { flag: "wx" });
+        renameSync(temp, path);
+        continue;
+      }
       rmSync(path, { recursive: true, force: true });
       if (existed) {
         mkdirSync(dirname(path), { recursive: true });
@@ -252,7 +281,6 @@ function teardown() {
       console.error(`FAILED to restore ${path}: ${error.message}`);
     }
   }
-  removeFromRecents(state.prefix);
   const root = state.repoRoot ?? state.projectRoot;
   for (const path of [root, ...(state.extraRoots ?? [])].filter(Boolean)) {
     if (!isTempFixturePath(path, state.prefix)) {
@@ -334,7 +362,7 @@ function reset() {
     // Draftline's own state (recovery records, locks, pending saves) sits beside the refs.
     rmSync(BASELINE_DRAFTLINE_DIR, { recursive: true, force: true });
     if (existsSync(join(gitDir, "draftline"))) cpSync(join(gitDir, "draftline"), BASELINE_DRAFTLINE_DIR, { recursive: true });
-    writeFileSync(STATE, `${JSON.stringify(state, null, 2)}\n`);
+    saveFixtureState(state);
   }
 
   const { head, branch, remotes } = state.baseline;
@@ -362,9 +390,8 @@ function reset() {
   cpSync(PRISTINE_DIR, root, { recursive: true });
   eventually(() => rmSync(join(gitDir, "draftline"), { recursive: true, force: true }), 10000);
   if (existsSync(BASELINE_DRAFTLINE_DIR)) cpSync(BASELINE_DRAFTLINE_DIR, join(gitDir, "draftline"), { recursive: true });
-  if (state.baseline.recents !== null && state.baseline.recents !== undefined) {
-    writeFileSync(recentProjectsPath(), state.baseline.recents);
-  }
+  if (state.baseline.recents == null) rmSync(recentProjectsPath(), { force: true });
+  else writeFileSync(recentProjectsPath(), state.baseline.recents);
   if (state.remoteRefs) resetRemote(root, state.remoteRefs);
 
   // Agent state lives in .git/cutready (.git/cutready/<folder> for a hybrid project); the app
@@ -574,6 +601,8 @@ function mockProviderSettings(url) {
     authMode: "api_key",
     endpoint: url,
     model: "drill-mock",
+    // An omitted base model inherits the legacy deployment's API route.
+    modelBaseModel: "",
     contextLength: 128000,
     modelSupportsVision: "false",
     tenantId: "",
@@ -589,6 +618,7 @@ function mockProviderSettings(url) {
     aiProvider: "openai",
     aiEndpoint: url,
     aiModel: "drill-mock",
+    aiModelBaseModel: "",
     aiAuthMode: "api_key",
   };
 }
@@ -688,10 +718,10 @@ function ensureNoRunningCutReady() {
   const result = process.platform === "win32"
     ? spawnSync("tasklist", ["/FI", "IMAGENAME eq cutready.exe", "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true })
     : spawnSync("pgrep", ["-ix", "cutready"], { encoding: "utf8" });
-  if (result.error || (process.platform === "win32" && result.status !== 0)) {
+  if (result.error || (result.status !== 0 && !(process.platform !== "win32" && result.status === 1))) {
     throw new Error(`could not check for a running CutReady: ${result.error?.message ?? result.stderr}`);
   }
-  if (/cutready/i.test(result.stdout ?? "")) {
+  if (process.platform === "win32" ? /cutready/i.test(result.stdout) : result.status === 0) {
     throw new Error("CutReady is already running; close it before running drills.");
   }
 }
@@ -838,19 +868,4 @@ function vaultPaths() {
 
 function recentProjectsPath() {
   return process.env.CUTREADY_RECENT_PROJECTS_STORE ?? join(appDataDir(), "recent-projects.json");
-}
-
-function removeFromRecents(prefix) {
-  const path = recentProjectsPath();
-  if (!prefix || !existsSync(path)) return;
-  try {
-    const store = JSON.parse(readFileSync(path, "utf8"));
-    if (!Array.isArray(store.recent_projects)) return;
-    const kept = store.recent_projects.filter((project) => !String(project?.path ?? "").includes(prefix));
-    if (kept.length !== store.recent_projects.length) {
-      writeFileSync(path, `${JSON.stringify({ ...store, recent_projects: kept }, null, 2)}\n`);
-    }
-  } catch (error) {
-    console.warn(`Could not prune drill projects from recents: ${error.message}`);
-  }
 }

@@ -110,7 +110,7 @@ export interface VersioningActions {
   /** Load version history. */
   loadVersions: () => Promise<void>;
   /** Check if working directory has unsaved changes. */
-  checkDirty: () => Promise<void>;
+  checkDirty: (options?: { forMove?: boolean }) => Promise<void>;
   /** Refresh list of changed files since last snapshot. */
   refreshChangedFiles: () => Promise<void>;
   /** Save a labeled version. Optional forkLabel for naming the old timeline when forking. */
@@ -217,6 +217,16 @@ export function resetVersioningState(): Omit<VersioningState, "saving"> {
 const app = () => useAppStore.getState();
 const sync = () => useSyncStore.getState();
 
+// A refused move keeps the workspace generation but still supersedes earlier checks.
+let moveCheck = 0;
+function changeCheckStale(forMove = false) {
+  if (forMove) moveCheck += 1;
+  const check = moveCheck;
+  const generation = currentWorkspaceGeneration();
+  return () => generation !== currentWorkspaceGeneration() || check !== moveCheck
+    || (!forMove && app().movingProjectRoot === app().currentProject?.repo_root);
+}
+
 export const useVersioningStore = create<VersioningStoreState>((set, get) => ({
   ...initialVersioningState(),
 
@@ -232,28 +242,32 @@ export const useVersioningStore = create<VersioningStoreState>((set, get) => ({
     }
   },
 
-  checkDirty: async () => {
-    const generation = currentWorkspaceGeneration();
+  checkDirty: async (options) => {
+    const stale = changeCheckStale(options?.forMove);
+    if (stale()) return;
     try {
       const isDirty = await hasDraftlineChanges();
-      if (generation !== currentWorkspaceGeneration()) return;
+      if (stale()) return;
       set({ isDirty });
-      // Also refresh the changed files list
-      get().refreshChangedFiles();
+      if (!options?.forMove) void get().refreshChangedFiles();
     } catch (err) {
+      if (stale()) return;
       console.error("Failed to check dirty state:", err);
-      useToastStore.getState().show(`Could not check project changes: ${errorMessage(err)}`, 5000, "error");
+      const message = `Could not check project changes: ${errorMessage(err)}`;
+      if (options?.forMove) throw new Error(message);
+      useToastStore.getState().show(message, 5000, "error");
     }
   },
 
   refreshChangedFiles: async () => {
-    const generation = currentWorkspaceGeneration();
+    const stale = changeCheckStale();
+    if (stale()) return;
     try {
       const files = await listDraftlineChangedFiles();
-      if (generation !== currentWorkspaceGeneration()) return;
+      if (stale()) return;
       set({ changedFiles: files });
     } catch {
-      if (generation !== currentWorkspaceGeneration()) return;
+      if (stale()) return;
       set({ changedFiles: [] });
     }
   },

@@ -133,6 +133,10 @@ A crash and hybrid stress pass against 0.8.0 was clean: developer branch switch,
 
 A live drill on 2026-10-24 ran the real app under Auditaur against a private GitHub repo with a separate developer clone. Since then `npm run test:e2e:draftline` (`scripts/draftline-drill/`) runs the same flows automatically against the real debug app, using local bare remotes and a fake GitHub pull request API (debug builds honor `CUTREADY_GITHUB_API_BASE`, localhost only).
 
+Close CutReady before running the drills. The runner uses the Auditaur fixture's temporary vault and, on Windows, its own WebView profile. It restores the entire recent projects store after the app stops, including the folder the file picker remembers. `--attach` requires an isolated fixture. The fixture that launched the app owns cleanup.
+
+M04 and M05 check that a folder move preserves earlier saves and confirms the move without a warning about the old folder. CutReady waits for the move to finish before refreshing from Draftline events. If Draftline refuses the move, the refresh runs against the original folder.
+
 | Group | Scenarios |
 | --- | --- |
 | Standalone (`S*`) | Open, save, discard, shelve, branches, restore, publish, fetch, merge, conflicts, local-only state |

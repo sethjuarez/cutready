@@ -77,14 +77,15 @@ export default [
       const edited = sketch("Shelved edit");
       write(join(fx.folder, "intro.sk"), edited);
       await ctx.refresh();
-      await ctx.act("stashChanges");
-      const shelved = await ctx.state("hasStash");
-      ctx.check(shelved.hasStash, "shelf exists");
+      const shelved = await ctx.act("stashChanges");
+      const { setAsideShelves } = await ctx.state("setAsideShelves");
+      ctx.require(shelved.ok && shelved.value && setAsideShelves?.length === 1 && setAsideShelves[0].id, "one shelf created", shelved);
       ctx.check(read(join(fx.folder, "intro.sk")) === original, "working copy reset");
-      await ctx.act("popStash");
+      const restored = await ctx.act("popStash", setAsideShelves[0].id);
+      ctx.check(restored.ok, "restore succeeds", restored.error);
       ctx.check(read(join(fx.folder, "intro.sk")) === edited, "edit restored from shelf");
       await ctx.act("checkStash");
-      ctx.check(!(await ctx.state("hasStash")).hasStash, "shelf consumed");
+      ctx.check((await ctx.state("setAsideShelves")).setAsideShelves?.length === 0, "shelf consumed");
     },
   },
   {

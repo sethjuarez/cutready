@@ -13,6 +13,13 @@ async function park(ctx) {
   await ctx.open(standalone(join(ctx.root, "park")).folder);
 }
 
+async function checkMoveNotifications(ctx) {
+  // The bridge can take longer than a toast's lifetime. Use the recorded notifications.
+  const toasts = await ctx.toasts();
+  ctx.check(toasts.some((t) => t.type === "success" && t.message.startsWith("Moved the project to ")), "move confirmed", toasts);
+  ctx.check(!toasts.some((t) => t.message.includes("Could not check project changes")), "no stale project warning", toasts);
+}
+
 /** After a move: the new path opens as hybrid with history, content, and a re-pointed marker. */
 async function checkMoved(ctx, repo, folderRel, saved, content) {
   const head = git(repo, "rev-parse", "HEAD");
@@ -50,7 +57,9 @@ async function send(ctx, title) {
   await ctx.act("sendForReview", title);
   const s = await ctx.state("syncError", "shareUrl");
   ctx.check(!s.syncError, `send "${title}" succeeds`, s.syncError);
-  return { ...s, toasts: await ctx.toasts() };
+  const toasts = await ctx.toasts();
+  ctx.check(toasts.some((t) => t.type === "success" && t.message === "Sent for review ✓"), "review send confirmed", toasts);
+  return s;
 }
 
 export default [
@@ -190,6 +199,7 @@ export default [
       ctx.require(!state.error && state.currentProject?.hybrid === true, "the moved project reopens as hybrid", state.error ?? state.currentProject);
       ctx.check(state.currentProject.repo_root.toLowerCase() === folder.toLowerCase(), "reopened at cutready/", state.currentProject.repo_root);
       ctx.check(state.moveFolderDialogOpen === false, "dialog closes");
+      await checkMoveNotifications(ctx);
       ctx.check(!state.recentProjects?.some((p) => p.path?.toLowerCase() === fx.folder.toLowerCase()), "old root dropped from recent projects", state.recentProjects?.map((p) => p.path));
       ctx.check(/Move Draftline folder/.test(git(fx.folder, "log", "-1", "--format=%s")), "the move is one recorded save", git(fx.folder, "log", "-1", "--format=%s"));
       ctx.check(read(join(folder, ".cutready", "settings.json")) === "{}\n", "untracked project settings moved too");
@@ -227,6 +237,7 @@ export default [
 
       const moved = await ctx.act("moveProjectFolder", "demos/launch");
       ctx.require(moved.ok, "move to demos/launch succeeds", moved.error);
+      await checkMoveNotifications(ctx);
       ctx.check(moved.value?.from === "cutready" && moved.value?.to === "demos/launch", "move reports from/to", moved.value);
       ctx.check(!gitTry(fx.repo, "ls-files", "--error-unmatch", "cutready").ok, "old folder no longer tracked");
       await checkMoved(ctx, fx.repo, "demos/launch", saved, sketch("Before move"));
@@ -251,7 +262,6 @@ export default [
       ctx.check(remoteHasBranch(fx.remote, pull.head), "review branch pushed", pull.head);
       ctx.check(remoteFile(fx.remote, pull.head, "cutready/intro.sk") === sketch("Review me").trim(), "branch has the saved content");
       ctx.check(git(fx.remote, `--git-dir=${fx.remote}`, "rev-parse", "main") === mainBefore, "main untouched on remote");
-      ctx.check(r.toasts.some((t) => /opened for review/i.test(t.message)), "success toast", r.toasts);
       ctx.check(r.shareUrl?.endsWith(`/pull/${pull.number}`), "share URL is the PR", r.shareUrl);
       ctx.check(git(fx.repo, "branch", "--show-current") === pull.head, "app now on the review branch");
       ctx.check(git(fx.repo, "status", "--porcelain") === "", "repo clean");
@@ -271,10 +281,9 @@ export default [
       const first = git(fx.remote, `--git-dir=${fx.remote}`, "rev-parse", pull.head);
       await edit(ctx, fx, "intro.sk", sketch("Second pass"));
       await save(ctx, "Second pass");
-      const r = await send(ctx, "Review round");
+      await send(ctx, "Review round");
       const all = await fakeGitHub.opened(fx.owner, fx.name);
       ctx.check(all.length === 1, "no second PR", all);
-      ctx.check(r.toasts.some((t) => /updated/i.test(t.message)), "toast says updated", r.toasts);
       const second = git(fx.remote, `--git-dir=${fx.remote}`, "rev-parse", pull.head);
       ctx.check(second !== first && gitTry(fx.remote, `--git-dir=${fx.remote}`, "merge-base", "--is-ancestor", first, second).ok, "branch fast-forwarded", { first, second });
       ctx.check(remoteFile(fx.remote, pull.head, "cutready/intro.sk") === sketch("Second pass").trim(), "branch has the new content");
@@ -308,10 +317,9 @@ export default [
 
       await edit(ctx, fx, "intro.sk", sketch("Round two"));
       await save(ctx, "Round two");
-      const r = await send(ctx, "Round two");
+      await send(ctx, "Round two");
       const pulls = await fakeGitHub.opened(fx.owner, fx.name);
       ctx.check(pulls.length === 2 && pulls[1].state === "open", "a new PR opened", pulls);
-      ctx.check(r.toasts.some((t) => /opened for review/i.test(t.message)), "toast says opened", r.toasts);
       const head = pulls[1]?.head;
       ctx.check(head && remoteFile(fx.remote, head, "cutready/intro.sk") === sketch("Round two").trim(), "new round pushed", head);
       ctx.check(head && remoteFile(fx.remote, head, "src/app.rs")?.includes("after merge"), "new round builds on merged main");

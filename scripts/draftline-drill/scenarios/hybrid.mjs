@@ -176,7 +176,7 @@ export default [
       ctx.check(!s.syncError && !s.isMerging, "clean merge", s);
       ctx.check(read(join(fx.repo, "src", "app.rs")).includes("v2"), "developer code merged in");
       ctx.check(read(join(fx.folder, "intro.sk")) === sketch("Variation"), "CutReady work kept");
-      ctx.check((await ctx.toasts()).some((t) => /brought in/i.test(t.message)), "success toast");
+      ctx.check((await ctx.toasts()).some((t) => t.type === "success" && t.message === "Got 1 team update."), "success toast");
       await ctx.act("getUpdatesFromBase");
       ctx.check((await ctx.toasts()).some((t) => /up to date/i.test(t.message)), "second run says up to date");
     },

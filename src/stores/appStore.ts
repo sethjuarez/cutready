@@ -1,16 +1,7 @@
 import { create } from "zustand";
 import { invoke, commandErrorText } from "../services/tauri";
-import {
-  moveDraftlineProjectFolder,
-  type MoveProjectFolderResult,
-} from "../services/draftlineVersioning";
-import {
-  DraftlineErrorCode,
-  adoptionPromptFromError,
-  draftlineErrorCode,
-  SAVE_BEFORE_MOVE_MESSAGE,
-  type AdoptionPrompt,
-} from "../services/draftlineErrors";
+import type { MoveProjectFolderResult } from "../services/draftlineVersioning";
+import { adoptionPromptFromError, type AdoptionPrompt } from "../services/draftlineErrors";
 import { recordActivityEntries } from "../services/telemetry";
 import { useToastStore } from "./toastStore";
 import { beginProjectChange, isHandledSaveError, loadDocument, MAIN_EDITOR, readDocument, saveDocument, type SaveOptions } from "../services/documentSaves";
@@ -34,13 +25,10 @@ import {
   beginWorkspaceGeneration,
   bumpRemoteDetectionGeneration,
   clearActiveDocumentState,
-  clearSuppressedEditorFlushes,
   errorMessage,
-  flushEditorWrites,
-  isDocumentTab,
   loadingDocumentStateForTab,
+  moveProjectFolder,
   shouldSuppressEditorFlush,
-  suppressEditorFlush,
 } from "./workspaceHelpers";
 
 /** The Output panel keeps a rolling window; full history lives in telemetry/run state. */
@@ -222,6 +210,8 @@ export interface AppStoreState {
   adoptionPrompt: AdoptionPrompt | null;
   /** Whether the "Move project folder" dialog is open. */
   moveFolderDialogOpen: boolean;
+  /** The retiring workspace, until a folder move finishes reopening or fails. */
+  movingProjectRoot: string | null;
 
   // ── Sidebar order ────────────────────────────────────────
   /** Sidebar display order manifest (paths per category). */
@@ -605,6 +595,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   showSecondaryPanel: savedLayout.showSecondaryPanel ?? true,
   adoptionPrompt: null,
   moveFolderDialogOpen: false,
+  movingProjectRoot: null,
   sidebarOrder: null,
 
   clearError: () => set({ error: null }),
@@ -1060,64 +1051,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setMoveFolderDialogOpen: (open) => set({ moveFolderDialogOpen: open }),
 
-  moveProjectFolder: async (to) => {
-    const project = get().currentProject;
-    if (!project) throw new Error("Open a project first.");
-    // Debounced editor edits must reach disk before deciding whether anything is unsaved.
-    await flushEditorWrites();
-    await useVersioningStore.getState().checkDirty();
-    if (useVersioningStore.getState().isDirty) throw new Error(SAVE_BEFORE_MOVE_MESSAGE);
-    const oldRoot = project.repo_root;
-    const openPaths = Array.from(new Set([
-      ...get().openTabs.filter(isDocumentTab).map((tab) => tab.path),
-      ...get().splitTabs.filter(isDocumentTab).map((tab) => tab.path),
-    ]));
-    // Editors must not write back into the old folder once it has moved.
-    for (const path of openPaths) suppressEditorFlush(path);
-    let result: MoveProjectFolderResult;
-    try {
-      result = await moveDraftlineProjectFolder(to);
-    } catch (err) {
-      if (draftlineErrorCode(err) === DraftlineErrorCode.ProjectStateStranded) {
-        // Content and local history are split; stop writing until the user repairs it.
-        set({ moveFolderDialogOpen: false });
-        // Keep editor flushes suppressed so unmounting editors can't write into the split state.
-        void get().closeProject({ force: true });
-        throw err;
-      }
-      clearSuppressedEditorFlushes(openPaths);
-      throw err;
-    }
-    set({ moveFolderDialogOpen: false });
-    // Keep a way back to the moved project even if reopening it fails below.
-    await invoke("add_recent_project", { path: result.projectRoot }).catch(console.error);
-    await get().removeRecentProject(oldRoot);
-    set({ error: null });
-    await get().openProject(result.projectRoot);
-    globalThis.setTimeout(() => clearSuppressedEditorFlushes(openPaths), 100);
-    const reopened = get().currentProject;
-    // openProject installs a fresh project object only when it succeeds.
-    if (!reopened || reopened === project) {
-      const reason = get().error ?? "it didn't open";
-      void get().closeProject({ force: true });
-      useToastStore.getState().show(
-        `Moved the project to ${result.projectRoot}, but couldn't reopen it (${reason}). Open it from Recent Projects.`,
-        10000,
-        "error",
-      );
-      return result;
-    }
-    const where = result.to ? `${result.to}/` : "the repository root";
-    const leftBehind = result.leftBehind.length
-      ? ` ${result.leftBehind.length} untracked file${result.leftBehind.length === 1 ? "" : "s"} stayed behind: ${result.leftBehind.slice(0, 3).join(", ")}${result.leftBehind.length > 3 ? "…" : ""}`
-      : "";
-    useToastStore.getState().show(
-      `Moved the project to ${where}. Its history moved with it.${leftBehind}`,
-      leftBehind ? 8000 : 5000,
-      leftBehind ? "warning" : "success",
-    );
-    return result;
-  },
+  moveProjectFolder,
 
   closeProject: async (options) => {
     if (!options?.force && !(await beginProjectChange())) return false;
