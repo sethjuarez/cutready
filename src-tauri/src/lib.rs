@@ -8,6 +8,7 @@ use tauri::{Emitter, Manager};
 use tracing::{Level, Metadata};
 use tracing_subscriber::{filter::filter_fn, layer::SubscriberExt, Layer};
 
+use commands::screenshot;
 use models::script::{ProjectView, RepoView};
 use models::session::CapturedAction;
 pub(crate) use util::auditaur_policy::AuditaurDiagnosticsPolicy;
@@ -331,16 +332,11 @@ pub fn run() {
         .manage(app_state)
         .manage(auditaur_policy)
         .manage(PresentationHotkeyState(Mutex::new(Vec::new())))
-        .manage(commands::screenshot::CaptureState(Mutex::new(None)))
-        .manage(commands::screenshot::RecordingCountdownState(Mutex::new(
-            None,
-        )))
-        .manage(commands::screenshot::RecordingControlState(Mutex::new(
-            None,
-        )))
-        .manage(commands::screenshot::RecordingPrompterState(Mutex::new(
-            None,
-        )))
+        .manage(commands::export::ReviewVideoState::default())
+        .manage(screenshot::CaptureState(Mutex::new(None)))
+        .manage(screenshot::RecordingCountdownState(Mutex::new(None)))
+        .manage(screenshot::RecordingControlState(Mutex::new(None)))
+        .manage(screenshot::RecordingPrompterState(Mutex::new(None)))
         .manage(commands::terminal::TerminalState::default())
         .manage(commands::recording::RecordingCaptureState(
             tokio::sync::Mutex::new(None),
@@ -522,6 +518,9 @@ pub fn run() {
             commands::project::resolve_deep_link,
             commands::export::export_markdown_to_word,
             commands::export::export_sketch_video,
+            commands::export::inspect_storyboard_video,
+            commands::export::export_storyboard_video,
+            commands::export::cancel_storyboard_video,
             commands::export::inspect_resolved_demo,
             commands::diagnostics::dump_diagnostics,
             commands::diagnostics::get_diagnostics_policy,

@@ -1,9 +1,12 @@
 //! Tauri commands for the export engine.
 
+use std::sync::{Arc, Mutex};
+
 use tauri::{Manager, State};
 use tauri_plugin_auditaur::auditaur_command;
 
 use super::{cmd_err, CmdError};
+use crate::engine::export::storyboard::{self, ReviewControl, ReviewPreflight};
 use crate::{
     engine::{export, word_export},
     AppState,
@@ -15,6 +18,84 @@ fn project_root(state: &AppState) -> Result<std::path::PathBuf, String> {
         .as_ref()
         .map(|p| std::path::PathBuf::from(&p.root))
         .ok_or_else(|| "No project open".to_string())
+}
+
+#[derive(Default)]
+pub struct ReviewVideoState(Mutex<Option<(String, Arc<ReviewControl>)>>);
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewVideoRequest {
+    relative_path: String,
+    revision: String,
+    output_path: std::path::PathBuf,
+    job_id: String,
+}
+
+#[auditaur_command(skip_all, err)]
+pub async fn inspect_storyboard_video(
+    relative_path: String,
+    state: State<'_, AppState>,
+) -> Result<ReviewPreflight, CmdError> {
+    let root = project_root(&state).map_err(cmd_err)?;
+    tokio::task::spawn_blocking(move || storyboard::inspect(&root, &relative_path))
+        .await
+        .map_err(cmd_err)?
+        .map_err(|error| CmdError::failed(format!("{error:#}")))
+}
+
+#[auditaur_command(skip_all, err)]
+pub async fn cancel_storyboard_video(
+    job_id: String,
+    review: State<'_, ReviewVideoState>,
+) -> Result<bool, CmdError> {
+    let active = review.0.lock().map_err(cmd_err)?;
+    match active.as_ref() {
+        Some((id, control)) if id == &job_id => control.cancel().map_err(cmd_err),
+        _ => Ok(false),
+    }
+}
+
+#[auditaur_command(skip_all, err)]
+pub async fn export_storyboard_video(
+    request: ReviewVideoRequest,
+    on_progress: tauri::ipc::Channel<export::SketchVideoExportProgress>,
+    state: State<'_, AppState>,
+    review: State<'_, ReviewVideoState>,
+) -> Result<Option<export::SketchVideoExport>, CmdError> {
+    let root = project_root(&state).map_err(cmd_err)?;
+    let control = Arc::new(ReviewControl::default());
+    {
+        let mut active = review.0.lock().map_err(cmd_err)?;
+        if active.is_some() {
+            return Err(CmdError::failed(
+                "A review video is already being exported.",
+            ));
+        }
+        *active = Some((request.job_id, Arc::clone(&control)));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        storyboard::export(
+            &root,
+            &request.relative_path,
+            &request.revision,
+            &request.output_path,
+            &control,
+            |event| {
+                if let Err(error) = on_progress.send(event) {
+                    tracing::warn!(%error, "Lost the review video progress channel");
+                    if let Err(error) = control.cancel() {
+                        tracing::error!(%error, "Unable to cancel the review export");
+                    }
+                }
+            },
+        )
+    })
+    .await;
+    *review.0.lock().map_err(cmd_err)? = None;
+    result
+        .map_err(cmd_err)?
+        .map_err(|error| CmdError::failed(format!("{error:#}")))
 }
 
 fn app_data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {

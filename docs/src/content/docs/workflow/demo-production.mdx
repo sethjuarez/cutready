@@ -10,10 +10,9 @@ import WorkflowSteps from '../../../components/WorkflowSteps.astro';
 import WorkflowStep from '../../../components/WorkflowStep.astro';
 import Screenshot from '../../../components/Screenshot.astro';
 
-CutReady provides a structured workflow for planning, versioning, collaborating
-on, and experimentally recording demo videos. The current release focuses on the
-**planning and collaboration** phases, with recording available behind a feature
-flag and automated replay/export still planned.
+Plan each scene in a sketch, then arrange the sketches in a storyboard.
+You can present that storyboard live or send someone a review MP4 without
+recording a take. Recording is still experimental.
 
 <Screenshot src="/images/storyboard-full.png" darkSrc="/images/storyboard-full-dark.png" alt="Storyboard production view" caption="A storyboard organizing multiple sketches into a complete demo flow" />
 
@@ -83,13 +82,16 @@ This phase currently supports experimental capture paths:
 - Use the teleprompter window to read sketch-row narration while recording
 - Store large recording assets under `.cutready/recordings/` as local-only files
 
-## Phase 4: Produce & Export <Badge text="Planned" variant="caution" />
+## Phase 4: Present or Export <Badge text="Available" variant="success" />
 
-<Aside type="caution" title="Planned">
-  Automated replay and video export are planned for a future release.
-</Aside>
+Open the storyboard and choose **Present** to control the pace yourself.
+For a video someone can watch later, choose **Export** and then
+**[Export review video](/features/storyboard-management/#export-a-review-video)**.
+CutReady saves pending edits, checks the media, and makes one MP4 from the
+timed rows. It uses the screenshots, Elucim visuals, and narration already
+attached to those rows. You can skip the recording phase entirely.
 
-Future releases will complete the pipeline:
+## Still planned
 
 - **Replay** — Execute the finalised action sequence in a controlled browser
 - **Package** — Promote local recording assets into an edit-ready output folder

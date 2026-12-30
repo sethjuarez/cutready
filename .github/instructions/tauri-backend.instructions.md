@@ -79,8 +79,8 @@ The backend is organized as independent engines:
 | Recording | `engine/recording.rs` | 🧪 | Experimental screen, camera, microphone, and system-audio capture with local-only take storage |
 | Automation | `engine/automation.rs` | 🔲 | Replay actions via Playwright sidecar + windows-rs UIA |
 | Interaction | `engine/interaction.rs` | ✅ | Prepare browser sessions and capture user interactions as recorded action traces |
-| Animation | `engine/animation.rs` | 🔲 | Elucim animation rendering and video export |
-| Export | `engine/export.rs` | 🔲 | FCPXML 1.9 generation + output folder assembly |
+| Animation | `engine/animation.rs` | ✅ | Render Elucim visuals to local frame manifests |
+| Export | `engine/export.rs` | ✅ | Shared FFmpeg renderer for narrated sketches and storyboard review MP4s. `export/storyboard.rs` stages the checked sources and publishes only a verified, complete cut. FCPXML is still planned. |
 
 ## Agent Architecture
 

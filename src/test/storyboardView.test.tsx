@@ -1,7 +1,11 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StoryboardView } from "../components/StoryboardView";
+import { StoryboardVideoExport } from "../components/videoExport/StoryboardVideoExport";
+import * as dialogs from "../dialogs";
+import { exportIpc, type ReviewPreflight } from "../ipc/export";
 import { useAppStore } from "../stores/appStore";
+import { registerEditorFlush } from "../stores/workspaceHelpers";
 import type { Sketch, SketchSummary, Storyboard, StoryboardItem } from "../types/sketch";
 
 const mockInvoke = vi.fn();
@@ -395,6 +399,84 @@ describe("StoryboardView", () => {
     expect(screen.queryByRole("button", { name: "Section" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Drag to reorder sketch")).toBeInTheDocument();
     expect(screen.getByLabelText("Drag to reorder section")).toBeInTheDocument();
+  });
+
+  it("waits for editor saves before review and blocks export on the named row", async () => {
+    const items: StoryboardItem[] = [{ type: "sketch_ref", path: "intro.sk" }];
+    useAppStore.setState({
+      currentProject: { root: "demo", repo_root: "demo", name: "Demo" },
+      activeStoryboard: activeStoryboard("Demo", false, items),
+      sketches: [sketchSummary("Intro", "intro.sk", 1)],
+    });
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "get_sketch") return fullSketch("Intro");
+      if (command === "inspect_storyboard_video") {
+        return {
+          title: "Demo", revision: "checked", sketches: [], warnings: [],
+          issues: ["Intro (intro.sk), row 1: Add a screenshot or an Elucim visual."],
+        } satisfies ReviewPreflight;
+      }
+      return [];
+    });
+    let finishSave!: () => void;
+    const pending = new Promise<void>((resolve) => { finishSave = resolve; });
+    const unregister = registerEditorFlush(() => pending);
+    try {
+      render(<StoryboardView />);
+      fireEvent.click(screen.getByRole("button", { name: "Export actions" }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitem", { name: "Export review video" }));
+        await settle();
+      });
+      expect(mockInvoke).not.toHaveBeenCalledWith("inspect_storyboard_video", expect.anything());
+      await act(async () => {
+        finishSave();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const dialog = within(screen.getByRole("dialog", { name: "Export review video" }));
+      expect(dialog.getByRole("alert")).toHaveTextContent("Intro (intro.sk), row 1: Add a screenshot");
+      expect(dialog.queryByRole("button", { name: /Save MP4/ })).not.toBeInTheDocument();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("cancels a review job that starts after its storyboard closes", async () => {
+    useAppStore.setState({
+      currentProject: { root: "demo", repo_root: "demo", name: "Demo" },
+      activeStoryboard: activeStoryboard("Demo", false, [{ type: "sketch_ref", path: "intro.sk" }]),
+    });
+    vi.spyOn(exportIpc, "inspectStoryboardVideo").mockResolvedValue({
+      title: "Demo", revision: "checked", issues: [], warnings: [],
+      sketches: [{ title: "Intro", path: "intro.sk", section: null, rowCount: 1, durationSeconds: 2, visualRows: 0, narratedRows: 0 }],
+    });
+    vi.spyOn(dialogs, "save").mockResolvedValue("review.mp4");
+    let start!: () => void;
+    const registered = new Promise<void>((resolve) => { start = resolve; });
+    const renderVideo = vi.spyOn(exportIpc, "exportStoryboardVideo").mockImplementation(async (_, progress) => {
+      await registered;
+      progress({ phase: "preparing", current: 0, total: 1, message: "Checking media" });
+      return null;
+    });
+    const cancel = vi.spyOn(exportIpc, "cancelStoryboardVideo").mockResolvedValue(true);
+    const onClose = vi.fn();
+    try {
+      const view = render(<StoryboardVideoExport path="demo.sb" projectRoot="demo" onClose={onClose} />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Save MP4/ }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const [{ jobId }] = renderVideo.mock.calls[0];
+      view.unmount();
+      expect(cancel).not.toHaveBeenCalled();
+      start();
+      await renderVideo.mock.results[0].value;
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(jobId);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("offers AI improvement for section descriptions", async () => {

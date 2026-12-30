@@ -141,9 +141,9 @@ fn elucim_renderer_installed(sidecar_dir: &Path) -> bool {
 }
 
 /// Whether the sidecar's Elucim renderer can run (`npm ci` has been run in it).
-#[cfg(test)]
 pub(crate) fn elucim_renderer_available() -> bool {
-    elucim_renderer_installed(&super::interaction::resolve_sidecar_dir())
+    let dir = super::interaction::resolve_sidecar_dir();
+    dir.join(ELUCIM_FRAMES_SCRIPT).is_file() && elucim_renderer_installed(&dir)
 }
 
 /// Printed by tests that skip because the sidecar's Elucim renderer isn't

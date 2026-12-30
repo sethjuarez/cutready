@@ -82,9 +82,9 @@ From the storyboard editor:
 - **Collapse/expand** individual sketches to show or hide their planning tables
 - Each sketch card shows its title, lifecycle state badge, and row count
 
-## Preview Mode
+## Present the storyboard
 
-Click **Preview** to launch a fullscreen presentation built from the storyboard:
+Choose **Present** and then **Preview** to present the storyboard full screen:
 
 1. Select which monitor to present on (multi-monitor support)
 2. CutReady builds a slide deck: storyboard title → each sketch's title + planning rows
@@ -94,6 +94,31 @@ Click **Preview** to launch a fullscreen presentation built from the storyboard:
   Storyboards reference sketches by file path. You can reorganize your sketches
   freely — just keep them in the project folder so the references stay valid.
 </Aside>
+
+## Export a review video
+
+Move a sketch, cut a section, or use the same sketch twice. **Present** and
+**Export review video** follow that same order, including sketches outside
+sections. There's no separate timeline to update.
+
+1. Choose **Export** and then **Export review video**. In a narrow window, use **More document actions**.
+2. Check the order, running time, and narration in the dialog. If a row needs attention, close the dialog and fix it in the named sketch.
+3. Choose **Save MP4** and pick a new filename. You can cancel during export. CutReady checks the finished video before saving it and won't replace an existing file.
+
+The MP4 plays each row for its duration in **Time**. It adds no title slides
+or pauses. For example, in the Launch Demo, keep **Validate** (55 seconds)
+and **Plan** (70 seconds), in that order. The result runs 2:05, even though
+Validate originally started at 2:00.
+
+Each row needs a positive duration and a screenshot or Elucim visual.
+CutReady uses the visual first and tells you if it needs to use the
+screenshot instead. Attached narration plays in its row. If it's out of
+date, missing, or too long, update the recording or adjust the row before
+exporting. Rows without audio play silently. Narrative text stays in the
+sketch and isn't sent to a speech service.
+
+Export runs locally with FFmpeg and FFprobe. Elucim visuals also need the
+local Elucim renderer. To change the cut, edit the storyboard and export again.
 
 ## Export to Word
 

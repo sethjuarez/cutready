@@ -29,6 +29,7 @@ use cutready_core::models::sketch::{
 };
 
 mod resolved_demo;
+pub mod storyboard;
 
 use resolved_demo::*;
 pub use resolved_demo::{inspect_resolved_demo, ResolvedDemoInspection};
@@ -252,13 +253,31 @@ impl SketchVideoExportSettings {
 struct RowSegment {
     row_number: usize,
     image_path: PathBuf,
-    narration_path: PathBuf,
+    narration_path: Option<PathBuf>,
     audio_start_seconds: f64,
     audio_duration_seconds: f64,
     duration_seconds: f64,
     frame_sequence: Option<FrameSequencePlan>,
     motion_plan: Option<MotionPlan>,
     typing_spots: Vec<TypingSpot>,
+}
+
+impl RowSegment {
+    fn audio_input(&self) -> Vec<String> {
+        match &self.narration_path {
+            Some(path) => vec!["-i".into(), path.to_string_lossy().into_owned()],
+            // Silent review rows need the same stream layout as narrated rows for concat.
+            None => vec![
+                "-f".into(),
+                "lavfi".into(),
+                "-i".into(),
+                FfmpegFilterGraph::chain([FfmpegFilter::new("anullsrc")
+                    .named("channel_layout", "stereo")
+                    .named("sample_rate", "48000")])
+                .render(),
+            ],
+        }
+    }
 }
 
 /// Planned timeline buckets before ffmpeg frame quantization and media probing.
@@ -537,7 +556,7 @@ where
                 format!("Rendering row {} of {}", segment.row_number, segments.len()),
             );
             let segment_output = work_dir.join(format!("row-{:03}.mp4", segment.row_number));
-            render_segment(segment, &segment_output, &work_dir, &settings)?;
+            render_segment(segment, &segment_output, &work_dir, &settings, &run_ffmpeg)?;
             segment_files.push(segment_output);
             if index + 1 < segments.len() {
                 let next_segment = &segments[index + 1];
@@ -955,7 +974,7 @@ fn collect_row_segments(
             Ok(RowSegment {
                 row_number,
                 image_path,
-                narration_path,
+                narration_path: Some(narration_path),
                 audio_start_seconds,
                 audio_duration_seconds,
                 duration_seconds,
@@ -1151,30 +1170,18 @@ fn export_timeline_timing(
     }
 }
 
+type RenderCommand<'a> = dyn Fn(Vec<String>) -> anyhow::Result<()> + 'a;
+
 fn render_segment(
     segment: &RowSegment,
     output_path: &Path,
     work_dir: &Path,
     settings: &SketchVideoExportSettings,
+    run: &RenderCommand<'_>,
 ) -> anyhow::Result<()> {
-    if segment.frame_sequence.is_some() {
-        return render_frame_sequence_segment(segment, output_path, work_dir, settings);
-    }
-
     let duration = format_duration(segment.duration_seconds);
     let audio_duration = format_duration(segment.audio_duration_seconds);
     let audio_start = format_seconds(segment.audio_start_seconds);
-    let use_looped_image_input = segment.motion_plan.is_none() || !segment.typing_spots.is_empty();
-    let vf = if let Some(plan) = segment.motion_plan.as_ref() {
-        motion_image_video_filter(
-            plan,
-            &segment.typing_spots,
-            segment.duration_seconds,
-            settings,
-        )
-    } else {
-        still_image_video_filter(&segment.typing_spots, segment.duration_seconds, settings)
-    }?;
     let af = narration_audio_filter(&audio_start, &audio_duration, &duration);
     let mut args = vec![
         "-y".to_string(),
@@ -1182,6 +1189,8 @@ fn render_segment(
         "-loglevel".to_string(),
         "warning".to_string(),
     ];
+    let use_looped_image_input = segment.frame_sequence.is_none()
+        && (segment.motion_plan.is_none() || !segment.typing_spots.is_empty());
     if use_looped_image_input {
         args.extend([
             "-loop".to_string(),
@@ -1193,14 +1202,40 @@ fn render_segment(
         ]);
     }
 
+    let vf =
+        if let Some(sequence) = &segment.frame_sequence {
+            let list =
+                render_frame_sequence_input(sequence, segment.row_number, work_dir, settings, run)?;
+            args.extend([
+                "-f".into(),
+                "concat".into(),
+                "-i".into(),
+                list.to_string_lossy().into_owned(),
+            ]);
+            // The clips are video-only: AAC priming on each frame would shift
+            // the visual by a frame. Use the planned frame clock and mux audio once.
+            FfmpegFilterGraph::chain([FfmpegFilter::new("setpts").positional(
+                FfmpegExpression::raw(format!("N/({}*TB)", settings.video_fps)),
+            )])
+            .render()
+        } else {
+            args.extend([
+                "-i".to_string(),
+                segment.image_path.to_string_lossy().to_string(),
+            ]);
+            if let Some(plan) = segment.motion_plan.as_ref() {
+                motion_image_video_filter(
+                    plan,
+                    &segment.typing_spots,
+                    segment.duration_seconds,
+                    settings,
+                )?
+            } else {
+                still_image_video_filter(&segment.typing_spots, segment.duration_seconds, settings)?
+            }
+        };
+    args.extend(segment.audio_input());
     args.extend([
-        "-i".to_string(),
-        segment.image_path.to_string_lossy().to_string(),
-    ]);
-
-    args.extend([
-        "-i".to_string(),
-        segment.narration_path.to_string_lossy().to_string(),
         "-t".to_string(),
         duration,
         "-map".to_string(),
@@ -1232,33 +1267,30 @@ fn render_segment(
         "+faststart".to_string(),
         output_path.to_string_lossy().to_string(),
     ]);
-    run_ffmpeg(args)
+    run(args)
 }
 
-fn render_frame_sequence_segment(
-    segment: &RowSegment,
-    output_path: &Path,
+fn render_frame_sequence_input(
+    sequence: &FrameSequencePlan,
+    row_number: usize,
     work_dir: &Path,
     settings: &SketchVideoExportSettings,
-) -> anyhow::Result<()> {
-    let sequence = segment
-        .frame_sequence
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Row {} has no frame sequence", segment.row_number))?;
+    run: &RenderCommand<'_>,
+) -> anyhow::Result<PathBuf> {
     if let FrameSequenceFit::Truncated {
         dropped_frames,
         lost_seconds,
     } = sequence.fit
     {
         tracing::warn!(
-            row = segment.row_number,
+            row = row_number,
             dropped_frames,
             lost_seconds,
             "Elucim frame sequence is longer than the row and will be truncated"
         );
     }
 
-    let frame_dir = work_dir.join(format!("row-{:03}-frames", segment.row_number));
+    let frame_dir = work_dir.join(format!("row-{row_number:03}-frames"));
     fs::create_dir_all(&frame_dir)?;
     let frame_counts = planned_frame_counts(sequence, settings.video_fps)?;
     let mut frame_segments = Vec::with_capacity(frame_counts.len());
@@ -1267,44 +1299,11 @@ fn render_frame_sequence_segment(
             continue;
         }
         let frame_output = frame_dir.join(format!("frame-{index:04}.mp4"));
-        render_frame_image_segment(&frame.path, frame_count, &frame_output, settings)?;
+        render_frame_image_segment(&frame.path, frame_count, &frame_output, settings, run)?;
         frame_segments.push(frame_output);
     }
 
-    let visual_output = work_dir.join(format!("row-{:03}-visual.mp4", segment.row_number));
-    concatenate_plain_segments(&frame_dir, &frame_segments, &visual_output, settings)?;
-
-    let duration = format_duration(segment.duration_seconds);
-    let audio_duration = format_duration(segment.audio_duration_seconds);
-    let audio_start = format_seconds(segment.audio_start_seconds);
-    let af = narration_audio_filter(&audio_start, &audio_duration, &duration);
-    run_ffmpeg(vec![
-        "-y".to_string(),
-        "-hide_banner".to_string(),
-        "-loglevel".to_string(),
-        "warning".to_string(),
-        "-i".to_string(),
-        visual_output.to_string_lossy().to_string(),
-        "-i".to_string(),
-        segment.narration_path.to_string_lossy().to_string(),
-        "-t".to_string(),
-        duration,
-        "-map".to_string(),
-        "0:v:0".to_string(),
-        "-map".to_string(),
-        "1:a:0".to_string(),
-        "-af".to_string(),
-        af,
-        "-c:v".to_string(),
-        "copy".to_string(),
-        "-c:a".to_string(),
-        "aac".to_string(),
-        "-b:a".to_string(),
-        "160k".to_string(),
-        "-movflags".to_string(),
-        "+faststart".to_string(),
-        output_path.to_string_lossy().to_string(),
-    ])
+    write_concat_list(&frame_dir, &frame_segments)
 }
 
 fn planned_frame_counts(sequence: &FrameSequencePlan, fps: u32) -> anyhow::Result<Vec<u32>> {
@@ -1348,12 +1347,12 @@ fn render_frame_image_segment(
     frame_count: u32,
     output_path: &Path,
     settings: &SketchVideoExportSettings,
+    run: &RenderCommand<'_>,
 ) -> anyhow::Result<()> {
     if frame_count == 0 {
         anyhow::bail!("Frame segment must contain at least one frame");
     }
-    let duration = format_seconds(f64::from(frame_count) / f64::from(settings.video_fps));
-    run_ffmpeg(vec![
+    run(vec![
         "-y".to_string(),
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
@@ -1364,19 +1363,8 @@ fn render_frame_image_segment(
         settings.video_fps.to_string(),
         "-i".to_string(),
         image_path.to_string_lossy().to_string(),
-        "-f".to_string(),
-        "lavfi".to_string(),
-        "-t".to_string(),
-        duration,
-        "-i".to_string(),
-        FfmpegFilterGraph::chain([FfmpegFilter::new("anullsrc")
-            .named("channel_layout", "stereo")
-            .named("sample_rate", "48000")])
-        .render(),
         "-map".to_string(),
         "0:v:0".to_string(),
-        "-map".to_string(),
-        "1:a:0".to_string(),
         "-frames:v".to_string(),
         frame_count.to_string(),
         "-vf".to_string(),
@@ -1391,12 +1379,6 @@ fn render_frame_image_segment(
         settings.video_crf.clone(),
         "-pix_fmt".to_string(),
         settings.video_pixel_format.clone(),
-        "-c:a".to_string(),
-        "aac".to_string(),
-        "-b:a".to_string(),
-        "160k".to_string(),
-        "-movflags".to_string(),
-        "+faststart".to_string(),
         output_path.to_string_lossy().to_string(),
     ])
 }
@@ -2257,25 +2239,13 @@ fn concatenate_segments(
     duration_seconds: f64,
     settings: &SketchVideoExportSettings,
 ) -> anyhow::Result<()> {
-    let list_path = work_dir.join("concat.txt");
-    let list = segment_files
-        .iter()
-        .map(|path| {
-            let name = path
-                .file_name()
-                .and_then(OsStr::to_str)
-                .ok_or_else(|| anyhow::anyhow!("Segment path has no valid file name"))?;
-            Ok(format!("file '{}'\n", name.replace('\'', "'\\''")))
-        })
-        .collect::<anyhow::Result<String>>()?;
-    fs::write(&list_path, list)?;
-
     let concatenated_output_path = if settings.background_music_path.is_some() {
         work_dir.join("assembled-without-music.mp4")
     } else {
         output_path.to_path_buf()
     };
 
+    let list_path = write_concat_list(work_dir, segment_files)?;
     run_ffmpeg(vec![
         "-y".to_string(),
         "-hide_banner".to_string(),
@@ -2329,12 +2299,7 @@ fn concatenate_segments(
     Ok(())
 }
 
-fn concatenate_plain_segments(
-    work_dir: &Path,
-    segment_files: &[PathBuf],
-    output_path: &Path,
-    settings: &SketchVideoExportSettings,
-) -> anyhow::Result<()> {
+fn write_concat_list(work_dir: &Path, segment_files: &[PathBuf]) -> anyhow::Result<PathBuf> {
     let list_path = work_dir.join("concat.txt");
     let list = segment_files
         .iter()
@@ -2347,43 +2312,7 @@ fn concatenate_plain_segments(
         })
         .collect::<anyhow::Result<String>>()?;
     fs::write(&list_path, list)?;
-
-    run_ffmpeg(vec![
-        "-y".to_string(),
-        "-hide_banner".to_string(),
-        "-loglevel".to_string(),
-        "warning".to_string(),
-        "-fflags".to_string(),
-        "+genpts".to_string(),
-        "-f".to_string(),
-        "concat".to_string(),
-        "-safe".to_string(),
-        "0".to_string(),
-        "-i".to_string(),
-        list_path.to_string_lossy().to_string(),
-        "-c:v".to_string(),
-        settings.video_encoder.clone(),
-        "-preset".to_string(),
-        "medium".to_string(),
-        "-crf".to_string(),
-        settings.video_crf.clone(),
-        "-pix_fmt".to_string(),
-        settings.video_pixel_format.clone(),
-        "-c:a".to_string(),
-        "aac".to_string(),
-        "-b:a".to_string(),
-        "160k".to_string(),
-        "-ar".to_string(),
-        "48000".to_string(),
-        "-af".to_string(),
-        FfmpegFilterGraph::chain([FfmpegFilter::new("aresample")
-            .named("async", "1")
-            .named("first_pts", "0")])
-        .render(),
-        "-movflags".to_string(),
-        "+faststart".to_string(),
-        output_path.to_string_lossy().to_string(),
-    ])
+    Ok(list_path)
 }
 
 fn mix_background_music(
@@ -2853,6 +2782,13 @@ fn effective_source_duration_seconds(
 }
 
 fn run_ffmpeg(args: Vec<String>) -> anyhow::Result<()> {
+    run_ffmpeg_with(args, |args| ffmpeg::run_ffmpeg(args))
+}
+
+fn run_ffmpeg_with(
+    args: Vec<String>,
+    execute: impl FnOnce(&[String]) -> anyhow::Result<std::process::Output>,
+) -> anyhow::Result<()> {
     let diagnostics = FfmpegFilterDiagnostics::from_args(&args);
     let mut args = args;
     let _filter_scripts =
@@ -2870,7 +2806,7 @@ fn run_ffmpeg(args: Vec<String>) -> anyhow::Result<()> {
                 return Err(error);
             }
         };
-    let output = match ffmpeg::run_ffmpeg(&args) {
+    let output = match execute(&args) {
         Ok(output) => output,
         Err(error) => {
             log_ffmpeg_failure(

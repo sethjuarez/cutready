@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { commandErrorText } from "../../services/tauri";
-import { exportIpc, type ResolvedDemoInspection, type ResolvedDemoRowInspection, type ResolvedDemoStepInspection } from "../../ipc/export";
+import { exportIpc, type ResolvedDemoInspection, type ResolvedDemoRowInspection, type ResolvedDemoStepInspection, type SketchVideoExportProgress } from "../../ipc/export";
 import { open } from "../../dialogs";
 import { X, Folder, Film, Mic2 } from "lucide-react";
 import { Dialog } from "../Dialog";
@@ -17,7 +17,7 @@ import {
   type VideoExportTimingSource,
 } from "../../utils/videoExport";
 
-export type SketchVideoExportProgress = { phase: string; current: number; total: number; message: string };
+export type { SketchVideoExportProgress };
 
 export type ResolvedDemoInspectionState = {
   path: string;
@@ -588,8 +588,12 @@ export function TimingBadge({ source }: { source: VideoExportTimingSource }) {
 
 export function VideoExportProgressDialog({
   progress,
+  onCancel,
+  cancelling,
 }: {
   progress: SketchVideoExportProgress | null;
+  onCancel?: () => void;
+  cancelling?: boolean;
 }) {
   if (!progress) return null;
 
@@ -597,11 +601,12 @@ export function VideoExportProgressDialog({
   const current = Math.min(Math.max(0, progress.current), total);
   const percent = Math.round((current / total) * 100);
   const isFinishing = progress.phase === "complete";
+  const canCancel = !!onCancel && !cancelling && !isFinishing;
 
   return (
     <Dialog
       isOpen={progress !== null}
-      onClose={() => {}}
+      onClose={() => { if (canCancel) onCancel(); }}
       align="top"
       topOffset="18vh"
       width="w-full max-w-md mx-4"
@@ -616,10 +621,10 @@ export function VideoExportProgressDialog({
             </div>
             <div className="min-w-0 flex-1">
               <h2 id="video-export-progress-title" className="text-sm font-semibold text-[rgb(var(--color-text))]">
-                Exporting video
+                {onCancel ? "Exporting review video" : "Exporting video"}
               </h2>
-              <p className="mt-1 text-xs leading-5 text-[rgb(var(--color-text-secondary))]">
-                {progress.message}
+              <p role="status" className="mt-1 break-words text-xs leading-5 text-[rgb(var(--color-text-secondary))]">
+                {cancelling ? "Cancelling export..." : progress.message}
               </p>
             </div>
           </div>
@@ -629,7 +634,7 @@ export function VideoExportProgressDialog({
               <span>{isFinishing ? "Wrapping up" : `Step ${current} of ${total}`}</span>
               <span>{percent}%</span>
             </div>
-            <div className="h-2 overflow-hidden rounded-full bg-[rgb(var(--color-surface-alt))]">
+            <div role="progressbar" aria-label="Video export progress" aria-valuenow={percent} className="h-2 overflow-hidden rounded-full bg-[rgb(var(--color-surface-alt))]">
               <div
                 className="h-full rounded-full bg-[rgb(var(--color-accent))] transition-all duration-300 ease-out"
                 style={{ width: `${percent}%` }}
@@ -637,9 +642,17 @@ export function VideoExportProgressDialog({
             </div>
           </div>
 
-          <div className="mt-4 rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-surface-alt))]/60 px-3 py-2 text-xs text-[rgb(var(--color-text-secondary))]">
-            Keeping screenshots lossless in RGB, preserving generated narration from first sample to last sample, easing into the first row, holding adjacent rows for transitions, and ending on a 3-second hold.
-          </div>
+          {onCancel ? (
+            <div className="mt-4 flex justify-end">
+              <button type="button" disabled={!canCancel} onClick={onCancel} className="rounded-lg border border-[rgb(var(--color-border))] px-3 py-2 text-xs font-medium hover:bg-[rgb(var(--color-surface-alt))] disabled:opacity-50">
+                Cancel export
+              </button>
+            </div>
+          ) : (
+            <div className="mt-4 rounded-xl border border-[rgb(var(--color-border))] bg-[rgb(var(--color-surface-alt))]/60 px-3 py-2 text-xs text-[rgb(var(--color-text-secondary))]">
+              Keeping screenshots lossless in RGB, preserving generated narration from first sample to last sample, easing into the first row, holding adjacent rows for transitions, and ending on a 3-second hold.
+            </div>
+          )}
         </div>
       </div>
     </Dialog>

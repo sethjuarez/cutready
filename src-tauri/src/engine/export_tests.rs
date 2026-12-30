@@ -1951,7 +1951,7 @@ fn test_row_segment(
     RowSegment {
         row_number,
         image_path: PathBuf::from(format!("row-{row_number}.png")),
-        narration_path: PathBuf::from(format!("row-{row_number}.wav")),
+        narration_path: Some(PathBuf::from(format!("row-{row_number}.wav"))),
         audio_start_seconds: 0.0,
         audio_duration_seconds,
         duration_seconds: row_content_duration_seconds(audio_duration_seconds, 0.0, &settings),

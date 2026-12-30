@@ -156,8 +156,8 @@ cutready/
 | engine/memory.rs | ✅ Implemented | Agent memory system (core, procedural, archival) |
 | engine/recording.rs | 🧪 Experimental | Screen, camera, microphone, and system-audio capture with local-only take storage |
 | engine/automation.rs | 🔲 Placeholder | Playwright replay automation |
-| engine/animation.rs | 🔲 Placeholder | Elucim animation export |
-| engine/export.rs | 🔲 Placeholder | FCPXML timeline generation |
+| engine/animation.rs | ✅ Implemented | Local Elucim frame rendering for video |
+| engine/export.rs | ✅ Implemented | Narrated sketch video and storyboard review MP4 (`export/storyboard.rs`) |
 
 ## Current Status (v0.9.0)
 
@@ -176,13 +176,14 @@ cutready/
 - History tab with a version timeline, per-document filter and Draftline graph
 - Document import (.docx, .pdf, .pptx)
 - Word export with orientation picker and visual rasterization
+- Live presentation and review MP4 from the same storyboard order. Both settle pending document writes first. Review video uses authored row durations and optional attached narration, unlike single-sketch export.
 - Auto-updater with update banner
 - Feedback system
 - Docs site (Astro Starlight) published at `https://cutready.io`
 - Experimental screen/camera/audio recording behind the Recording feature flag
 - E2E confidence drill via Auditaur against the real Tauri app
 
-**Not yet implemented:** Automation replay, FCPXML export, Elucim animation export.
+**Not yet implemented:** Automation replay, FCPXML export.
 
 ## Design Decisions
 

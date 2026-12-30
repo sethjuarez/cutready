@@ -13,7 +13,8 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { invoke } from "../services/tauri";
+import { commandErrorText, invoke } from "../services/tauri";
+import { settledStoryboard } from "../services/storyboardCut";
 import { useRecordingTakeActivity } from "../hooks/useRecordingTakeActivity";
 import { recordingIpc } from "../ipc/recording";
 import { SafeMarkdown } from "./SafeMarkdown";
@@ -32,6 +33,7 @@ import { useSettings } from "../hooks/useSettings";
 import { useBackgroundAgentAction } from "../hooks/useBackgroundAgentAction";
 import { SketchPickerItem } from "./SketchCard";
 import { PresentationShell as SketchPreview } from "./presentation/PresentationShell";
+import { StoryboardVideoExport } from "./videoExport/StoryboardVideoExport";
 import { ScriptTable } from "./ScriptTable";
 import { useConfirmDialog } from "./ConfirmDialog";
 import { describeWordExport, exportStoryboardToWord, type WordOrientation } from "../utils/exportToWord";
@@ -46,12 +48,13 @@ import { StoryboardIcon } from "./Icons";
 import { DocumentViewModeToggle, type DocumentViewMode } from "./DocumentViewModeToggle";
 import { StoryboardBalancedView, StoryboardScreenView } from "./StoryboardVisualViews";
 import { plainTextFromRichValue } from "../utils/richText";
-import type { Sketch, SketchSummary, StoryboardItem } from "../types/sketch";
+import type { Sketch, SketchSummary, Storyboard, StoryboardItem } from "../types/sketch";
 import type { PreviewSlide, PresentationMode } from "./presentation/types";
 import {
   appendSketchToSection,
   getStoryboardItemRenderKey,
   getStoryboardSketchPaths,
+  getUniqueStoryboardSketchPaths,
   removeStoryboardItem,
   removeSketchFromSection,
   updateStoryboardSection,
@@ -124,6 +127,7 @@ export function StoryboardView() {
   const [availableMonitors, setAvailableMonitors] = useState<MonitorInfo[]>([]);
   const [previewSlides, setPreviewSlides] = useState<PreviewSlide[]>([]);
   const [showPreview, setShowPreview] = useState(false);
+  const [reviewVideoOpen, setReviewVideoOpen] = useState(false);
   const [previewMode, setPreviewMode] = useState<PresentationMode>("slides");
   const [viewMode, setViewMode] = useState<DocumentViewMode>("text");
 
@@ -134,7 +138,8 @@ export function StoryboardView() {
   useEffect(() => {
     setLocalDesc(activeStoryboard?.description ?? "");
     setEditingDesc(false);
-  }, [activeStoryboardPath]);
+    setReviewVideoOpen(false);
+  }, [activeStoryboardPath, currentProject?.root]);
 
   // External updates can refresh the preview, but must not overwrite active typing.
   useEffect(() => {
@@ -157,20 +162,19 @@ export function StoryboardView() {
   }, [activeStoryboard, sketchCache]);
 
   /** Build typed slides for preview: storyboard title → (sketch title → sketch rows)... */
-  const buildPreviewSlides = useCallback((cache = sketchCache): PreviewSlide[] => {
-    if (!activeStoryboard) return [];
+  const buildPreviewSlides = useCallback((storyboard: Storyboard, cache: ReadonlyMap<string, Sketch>): PreviewSlide[] => {
     const slides: PreviewSlide[] = [];
-    const sbTitle = activeStoryboard.title || "Untitled Storyboard";
+    const sbTitle = storyboard.title || "Untitled Storyboard";
     // Storyboard title slide
     slides.push({
       type: "title",
       heading: sbTitle,
-      subtitle: activeStoryboard.description || "",
+      subtitle: storyboard.description || "",
       context: sbTitle,
     });
     const addSketchSlides = (path: string, sectionTitle?: string) => {
       const full = cache.get(path);
-      if (!full) return;
+      if (!full) throw new Error(`Could not load ${path}. Restore the sketch or remove its reference.`);
       const skTitle = full.title || "Untitled Sketch";
       const context = sectionTitle ? `${sbTitle} › ${sectionTitle} › ${skTitle}` : `${sbTitle} › ${skTitle}`;
       const desc = plainTextFromRichValue(full.description);
@@ -187,7 +191,7 @@ export function StoryboardView() {
       }
     };
     // Each sketch
-    for (const item of activeStoryboard.items) {
+    for (const item of storyboard.items) {
       if (item.type === "sketch_ref") {
         addSketchSlides(item.path);
       } else {
@@ -203,24 +207,7 @@ export function StoryboardView() {
       }
     }
     return slides;
-  }, [activeStoryboard, sketchCache]);
-
-  const resolvePreviewSketches = useCallback(async () => {
-    if (!activeStoryboard) return sketchCache;
-    const nextCache = new Map(sketchCache);
-    const missingPaths = getStoryboardSketchPaths(activeStoryboard).filter((path) => !nextCache.has(path));
-    if (missingPaths.length === 0) return nextCache;
-
-    const loaded = await Promise.all(missingPaths.map(async (path) => {
-      const sketch = await invoke<Sketch>("get_sketch", { relativePath: path });
-      return [path, sketch] as const;
-    }));
-    for (const [path, sketch] of loaded) {
-      nextCache.set(path, sketch);
-    }
-    setSketchCache(nextCache);
-    return nextCache;
-  }, [activeStoryboard, sketchCache]);
+  }, []);
 
   const launchPreviewOnMonitor = useCallback(async (monitor: MonitorInfo | null, mode: PresentationMode = "slides", slides = previewSlides) => {
     setShowMonitorPicker(false);
@@ -228,7 +215,7 @@ export function StoryboardView() {
       rows: [],
       slides,
       projectRoot: currentProject?.root ?? "",
-      title: activeStoryboard?.title ?? "Storyboard",
+      title: slides[0]?.context ?? "Storyboard",
       initialMode: mode,
     }));
     try {
@@ -243,15 +230,24 @@ export function StoryboardView() {
       setPreviewMode(mode);
       setShowPreview(true);
     }
-  }, [currentProject, activeStoryboard, previewSlides]);
+  }, [currentProject, previewSlides]);
 
   /** Launch presentation in fullscreen for any mode */
   const launchPresentation = useCallback(async (mode: PresentationMode) => {
+    if (!activeStoryboardPath || !currentProject) return;
     try {
-      const cache = await resolvePreviewSketches();
-      const slides = buildPreviewSlides(cache);
+      const storyboard = await settledStoryboard(activeStoryboardPath, currentProject.root);
+      const cache = new Map(await Promise.all(getUniqueStoryboardSketchPaths(storyboard).map(async (relativePath) =>
+        [relativePath, await invoke<Sketch>("get_sketch", { relativePath })] as const,
+      )));
+      const slides = buildPreviewSlides(storyboard, cache);
+      const monitors = await invoke<MonitorInfo[]>("list_monitors").catch((error) => {
+        console.warn("[StoryboardView] Could not list monitors, using the default:", error);
+        return [];
+      });
+      if (useAppStore.getState().activeStoryboard !== storyboard) throw new Error("The storyboard changed. Try again.");
+      setSketchCache(cache);
       setPreviewSlides(slides);
-      const monitors: MonitorInfo[] = await invoke("list_monitors");
       if (monitors.length > 1) {
         setPreviewMode(mode);
         setAvailableMonitors(monitors);
@@ -259,21 +255,10 @@ export function StoryboardView() {
       } else {
         await launchPreviewOnMonitor(monitors[0] ?? null, mode, slides);
       }
-    } catch (e) {
-      console.error("[StoryboardView] list_monitors failed, launching directly:", e);
-      // Resolve sketches and launch without coordinates
-      try {
-        const cache = await resolvePreviewSketches();
-        const slides = buildPreviewSlides(cache);
-        setPreviewSlides(slides);
-        await launchPreviewOnMonitor(null, mode, slides);
-      } catch (inner) {
-        console.error("[StoryboardView] Fallback failed:", inner);
-        setPreviewMode(mode);
-        setShowPreview(true);
-      }
+    } catch (error) {
+      useToastStore.getState().show(`Could not present storyboard: ${commandErrorText(error)}`, 7000, "error");
     }
-  }, [buildPreviewSlides, launchPreviewOnMonitor, resolvePreviewSketches]);
+  }, [activeStoryboardPath, currentProject, buildPreviewSlides, launchPreviewOnMonitor]);
 
   // DnD
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
@@ -522,6 +507,13 @@ export function StoryboardView() {
     },
   ] : [];
   const exportActions: DocumentToolbarAction[] = hasStoryboardItems ? [
+    {
+      id: "review-video",
+      label: "Export review video",
+      icon: documentToolbarIcons.video,
+      disabled: !activeStoryboardPath || !currentProject || reviewVideoOpen,
+      onSelect: () => setReviewVideoOpen(true),
+    },
     {
       id: "word-landscape",
       label: "Word - Landscape",
@@ -890,6 +882,13 @@ export function StoryboardView() {
           />
         )}
 
+        {reviewVideoOpen && activeStoryboardPath && currentProject && (
+          <StoryboardVideoExport
+            path={activeStoryboardPath}
+            projectRoot={currentProject.root}
+            onClose={() => setReviewVideoOpen(false)}
+          />
+        )}
         {showPreview && (
           <SketchPreview
             rows={[]}
